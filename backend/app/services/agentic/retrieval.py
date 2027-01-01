@@ -11,6 +11,7 @@ from typing import Any
 FILTER_LABELS: dict[str, str] = {
     "country": "国家",
     "currency": "币种",
+    "rent_period": "计租周期",
     "district": "区域",
     "price_min": "最低预算",
     "price_max": "预算上限",
@@ -99,6 +100,16 @@ def _candidate_amenities(item: dict[str, Any]) -> set[str]:
 def _room_type_matches(requested: str, item: dict[str, Any]) -> bool:
     unit_type = item["unit_type"]
     requested = _text(requested).replace("_", "-")
+    # 房源发布者填写的结构化类型优先于营销标题和卧室数。
+    kind = getattr(unit_type, "property_type", None)
+    kind = _text(getattr(kind, "value", kind)).replace("-", "")
+    if kind in {"studio", "shared", "ensuite", "1bed", "2bed", "3bed", "4bed", "5bed+"}:
+        aliases = {"单间": "studio", "开间": "studio", "合租": "shared",
+                   "独卫": "ensuite", "one-bed": "1bed", "two-bed": "2bed"}
+        canonical = aliases.get(requested, requested).replace("-", "")
+        if canonical in {"3bed+", "threebedplus"}:
+            return kind in {"3bed", "4bed", "5bed+"}
+        return kind == canonical
     legacy_type = _text(item.get("_legacy_property_type")).replace("_", "-")
     if legacy_type and requested == legacy_type:
         return True
@@ -145,6 +156,10 @@ def candidate_matches_filters(
     if "currency" not in ignored and filters.get("currency"):
         if _text(unit_type.currency) != _text(filters["currency"]):
             return False
+    if "rent_period" not in ignored and filters.get("rent_period"):
+        period = getattr(unit_type, "rent_period", "monthly")
+        if getattr(period, "value", period) != filters["rent_period"]:
+            return False
     price = float(unit_type.base_rent)
     if "price_min" not in ignored and filters.get("price_min") is not None:
         if price < float(filters["price_min"]):
@@ -189,7 +204,7 @@ def candidate_matches_filters(
             return False
         requested = str(filters["available_from"]).replace("-", "")[:8]
         candidate = available_from.strftime("%Y%m%d") if isinstance(available_from, date) else str(available_from).replace("-", "")
-        if candidate > requested:
+        if candidate[:len(requested)] > requested:
             return False
     if "female_only" not in ignored and filters.get("female_only") is not None:
         if bool(institute.female_only) != bool(filters["female_only"]):
@@ -240,7 +255,7 @@ def apply_constraint_ablation(
     *,
     min_results: int = 3,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]], int]:
-    """逐个移除/放宽约束，找出导致零结果的条件并选择最小改动方案。"""
+    """仅计算放宽后的候选数量，用户确认之前保留原条件和严格结果。"""
     strict = [item for item in recall_pool if candidate_matches_filters(item, filters)]
     if len(strict) >= min_results:
         return strict, dict(filters), [], 0
@@ -252,9 +267,8 @@ def apply_constraint_ablation(
         "poi_requirements", "max_lease_months",
     )
     traces: list[dict[str, Any]] = []
-    trials: list[tuple[int, int, str, dict[str, Any], list[dict[str, Any]]]] = []
-    for policy_index, field_name in enumerate(policy_order):
-        if field_name not in filters or field_name in hard_fields:
+    for field_name in policy_order:
+        if filters.get(field_name) in (None, "", []) or field_name in hard_fields:
             continue
         trial_filters, explanation = _trial_relaxation(field_name, filters)
         matches = [
@@ -276,27 +290,6 @@ def apply_constraint_ablation(
         if field_name not in trial_filters:
             trace["remove_fields"] = [field_name]
         traces.append(trace)
-        if len(matches) > len(strict):
-            trials.append((len(matches), policy_index, field_name, trial_filters, matches))
-
-    if not trials:
-        return strict, dict(filters), traces, 0
-
-    enough = [trial for trial in trials if trial[0] >= min_results]
-    if enough:
-        # 能补足结果时选策略表中更温和的一项，避免为了多出几十套而过度放宽。
-        enough.sort(key=lambda value: (value[1], -value[0]))
-        best_count, _priority, best_field, best_filters, best_matches = enough[0]
-    else:
-        # 都补不够时才优先选择能恢复最多真实候选的一项。
-        trials.sort(key=lambda value: (-value[0], value[1]))
-        best_count, _priority, best_field, best_filters, best_matches = trials[0]
-    # 严格结果为 1-2 套时保留真实严格结果，只给放宽建议；完全无结果才自动应用一次最小放宽。
-    should_apply = len(strict) == 0 and best_count > 0
-    if should_apply:
-        for trace in traces:
-            trace["applied"] = trace["field"] == best_field
-        return best_matches, best_filters, traces, 1
     return strict, dict(filters), traces, 0
 
 
@@ -386,6 +379,9 @@ def _source_metadata(item: dict[str, Any]) -> dict[str, Any]:
     commute_source = item.get("_commute_source") or "missing"
     poi_distances = item.get("_poi_distances") or {}
     return {
+        "entity": "unit_type",
+        "unit_type_id": item["unit_type"].id,
+        "institute_id": item["institute"].id,
         "property": "unit_types",
         "institute": "institutes",
         "inventory": "unit_types.status",
@@ -419,6 +415,12 @@ def rerank_candidates(
     if not candidates:
         return []
     prices = [float(item["unit_type"].base_rent) for item in candidates]
+    # 不同计租周期或币种不可直接按数额大小打分。
+    units = {
+        (getattr(item["unit_type"], "currency", None), getattr(item["unit_type"], "rent_period", None))
+        for item in candidates
+    }
+    comparable = len(units) == 1 and all(next(iter(units)))
     weights = {
         "semantic": 0.32,
         "lexical": 0.12,
@@ -438,7 +440,7 @@ def rerank_candidates(
         breakdown_01 = {
             "semantic": max(0.0, min(1.0, semantic_score)),
             "lexical": lexical_relevance(query, item),
-            "price": _price_score(float(item["unit_type"].base_rent), filters, prices),
+            "price": _price_score(float(item["unit_type"].base_rent), filters, prices) if comparable else 0.5,
             "commute": _commute_score(item, filters),
             "poi": max(0.0, min(1.0, poi_score)),
             "quality": _quality_score(item),
@@ -455,7 +457,7 @@ def rerank_candidates(
         key=lambda item: (
             -float(item.get("_final_score", 0.0)),
             -int(item.get("available_rooms", 0) or 0),
-            float(item["unit_type"].base_rent),
+            float(item["unit_type"].base_rent) if comparable else 0.0,
         )
     )
     for rank, item in enumerate(candidates, 1):
@@ -475,7 +477,7 @@ def _describe_match(item: dict[str, Any], filters: dict[str, Any]) -> str:
     if user_wants.get("price_max") is not None and price <= float(user_wants["price_max"]):
         parts.append("预算内")
     elif user_wants.get("price_max") is not None:
-        parts.append(f"略超预算{int(price - float(user_wants['price_max']))}元")
+        parts.append("超出预算")
 
     # 2. 设施匹配
     inst_amenities = {_text(a) for a in (institute.amenities or []) if _text(a)}
@@ -502,7 +504,8 @@ def _describe_match(item: dict[str, Any], filters: dict[str, Any]) -> str:
     # 5. 通勤
     commute = item.get("_commute_minutes")
     if isinstance(commute, (int, float)):
-        parts.append(f"通勤{int(commute)}分钟")
+        estimated = item.get("_commute_source") in {"lookup_table", "haversine_fallback"}
+        parts.append(f"通勤{'估算' if estimated else '约'}{int(commute)}分钟")
 
     # 6. POI 距离
     poi = item.get("_poi_distances") or {}

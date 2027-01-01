@@ -46,13 +46,27 @@ export const usePropertyStore = defineStore('property', () => {
     }
   }
 
+  // 连续调整筛选时，仅最后一次请求有权刷新列表。
+  let searchSequence = 0
+  function clearSearch() {
+    searchSequence++
+    searchResults.value = []
+    loading.value = false
+  }
   async function fetchSearch(params: PropertySearchParams) {
+    const sequence = ++searchSequence
     loading.value = true
     lastSearchParams.value = params
     try {
-      searchResults.value = await propertyService.search(params)
+      const results = await propertyService.search(params)
+      if (sequence === searchSequence) searchResults.value = results
+    } catch (error) {
+      if (sequence === searchSequence) {
+        searchResults.value = []
+        throw error
+      }
     } finally {
-      loading.value = false
+      if (sequence === searchSequence) loading.value = false
     }
   }
 
@@ -199,7 +213,7 @@ export const usePropertyStore = defineStore('property', () => {
     properties, searchResults, currentProperty, loading,
     total, page, pageSize, totalPages,
     lastSearchParams, propertyImages, imagesLoading,
-    fetchList, fetchRecycleBin, fetchSearch, fetchById,
+    fetchList, fetchRecycleBin, fetchSearch, clearSearch, fetchById,
     create, update, restoreProperty,
     batchUpdateStatus, batchDelete,
     hardDeleteProperty, batchRestore, batchHardDelete,

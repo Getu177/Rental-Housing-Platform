@@ -1,5 +1,6 @@
 from functools import lru_cache
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -120,6 +121,10 @@ class Settings(BaseSettings):
     )
 
     # ========== Agent Memory / RAG 配置 ==========
+    agent_llm_provider: Literal["auto", "deepseek", "openai"] = Field(
+        default="auto", validation_alias="AGENT_LLM_PROVIDER",
+    )
+    agent_chat_model: str = Field(default="", validation_alias="AGENT_CHAT_MODEL")
     agent_memory_enabled: bool = Field(
         default=True,
         validation_alias="AGENT_MEMORY_ENABLED",

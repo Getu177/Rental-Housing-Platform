@@ -194,6 +194,10 @@ export interface PropertyCreate {
 export type PropertyUpdate = Partial<PropertyCreate> & { version?: number }
 
 export interface PropertySearchParams {
+  currency?: string
+  rent_period?: 'weekly' | 'monthly'
+  move_in_date?: string
+  lease_months?: number
   q?: string
   country?: string
   city?: string

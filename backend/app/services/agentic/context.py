@@ -78,6 +78,7 @@ def pack_grounded_candidates(
         "unresolved_constraints": unresolved_constraints or [],
         "grounding_policy": {
             "allowed": "只可使用 candidates.facts 中的值",
+            "rent": "price 是每个候选的原币原周期租金。不得推算总价、换汇或跨周期比较。",
             "missing": "值为 null 或来源为 missing 时必须说暂无数据",
             "identity": "只能提及 candidates 中给出的 id 和名称",
         },
@@ -99,6 +100,7 @@ def pack_grounded_candidates(
                 "address": getattr(institute, "address", None),
                 "price": float(unit_type.base_rent),
                 "currency": getattr(unit_type, "currency", None),
+                "rent_period": getattr(unit_type, "rent_period", None),
                 "bedrooms": getattr(unit_type, "bedrooms", None),
                 "bathrooms": getattr(unit_type, "bathrooms", None),
                 "area_sqm": (
@@ -120,6 +122,7 @@ def pack_grounded_candidates(
                 )[:260] or None,
                 "special_offer": getattr(unit_type, "special_offer", None),
                 "commute_minutes": item.get("_commute_minutes"),
+                "commute_source": item.get("_commute_source") or "missing",
                 "poi_distances_m": item.get("_poi_distances") or {},
             },
             "sources": item.get("_source_metadata") or {},

@@ -34,7 +34,8 @@ export async function fetchAmapPOIs(
   const keywords = AMAP_CATEGORY_KEYWORDS[category]
   if (!keywords) return []
 
-  const key = (import.meta as any).env?.VITE_AMAP_WEB_KEY || 'REPLACE_WITH_MAP_API_KEY'
+  const key = (import.meta as any).env?.VITE_AMAP_WEB_KEY
+  if (!key) return []
 
   try {
     // extensions=all 获取更丰富的信息（含线路名等）

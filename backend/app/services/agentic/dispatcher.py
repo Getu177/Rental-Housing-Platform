@@ -23,7 +23,7 @@ from app.services.agent_memory import AgentMemoryService
 from app.services.agent_turn_control import AgentTurnControl
 from app.services.agentic.agents.cart_agent import CartService
 from app.services.agentic.agents.compare_agent import CompareAgent
-from app.services.agentic.agents.search_agent import SearchAgent, _lookup_commute
+from app.services.agentic.agents.search_agent import SearchAgent, _lookup_commute, _rent_label
 from app.services.agentic.guided_search import build_result_guidance
 from app.services.agentic.memory import merge_dialogue_filters
 from app.services.agentic.query_understanding import QueryUnderstanding, understand_query
@@ -31,8 +31,11 @@ from app.services.agentic.router import classify_message
 from app.services.llm_service import get_llm_service
 from app.services.search_task_boundary import (
     TaskBoundaryDecision,
+    asks_to_switch_school,
     detect_task_boundary,
     effective_task_message,
+    extract_message_anchors,
+    is_school_only_message,
 )
 
 
@@ -59,7 +62,7 @@ _GROUNDED_FAQ_SYSTEM_PROMPT = """你是留学生租房平台的常见问题助�
 """
 _FAQ_STREAM_INTERRUPTED = "\n\n（回复生成中断，请以本页官方说明、合同条款和客服答复为准。）"
 _FILTER_FIELD_ORDER = (
-    "country", "currency", "city", "district", "price_min", "price_max",
+    "country", "currency", "rent_period", "city", "district", "price_min", "price_max",
     "bedrooms", "property_type", "amenities", "room_type", "bathrooms",
     "area_min", "area_max", "min_lease_months", "max_lease_months",
     "available_from", "poi_requirements", "commute_mode", "commute_minutes",
@@ -72,7 +75,7 @@ _PORTABLE_LONG_TERM_FIELDS = frozenset({
     "poi_requirements", "female_only",
 })
 _FILTER_PATCH_KEYS = frozenset({
-    "country", "city", "district", "price_min", "price_max", "bedrooms",
+    "country", "city", "district", "price_min", "price_max", "bedrooms", "rent_period", "currency",
     "bathrooms", "property_type", "room_type", "amenities", "area_min",
     "area_max", "available_from", "min_lease_months", "max_lease_months",
     "institution", "commute_mode", "commute_minutes", "female_only",
@@ -86,7 +89,7 @@ _CLEAR_ALL_PATTERN = re.compile(
 )
 _REFERENCE_DETAIL_PATTERN = re.compile(
     r"(?:在哪|哪里|国家|城市|区域|位置|地址|离|到|多远|多久|通勤|步行|公交|"
-    r"租金|价格|面积|设施|卫浴|空调|有没有|是什么)",
+    r"租金|价格|多少钱|周租|月租|起租|租期|入住|面积|设施|卫浴|空调|有没有|是什么)",
     re.IGNORECASE,
 )
 _REFERENCE_ACTION_PATTERN = re.compile(
@@ -99,14 +102,13 @@ _SEARCH_REFRESH_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _SEARCH_REQUIREMENT_PATTERN = re.compile(
+    r"(?:改成|换成|改为|换到|只看|找|要)?(?:开间|单间|合租|独立套间|studio|en[- ]?suite|shared|[一二两三]室|[一二两三]居)|"
+    r"(?:通勤|走路|步行|骑车|骑行|公交|地铁|公共交通|搭车|开车).{0,8}(?:分钟|min|半小时)|"
+    r"(?:周租|月租|每周|每月|入住|租期|预算|租\s*(?:半年|一年|两年|[一两二三四五六七八九十\d]+\s*个月))|"
     r"(?:还是|仍然|依然|继续)?(?:要|需要|想要|必须|一定要|只要|最好有|优先|不要)"
     r".{0,12}(?:独卫|独立卫浴|独立厨房|宠物|WiFi|无线网|空调|洗衣机|阳台|电梯|"
     r"健身房|自习室|学习室|泳池|家具|停车|门禁|厨房|冰箱|微波炉|"
     r"studio|ensuite|一居|两居|合租|短租|长租|女生)",
-    re.IGNORECASE,
-)
-_INSTITUTION_ABBR_PATTERN = re.compile(
-    r"\b(NUS|NTU|SMU|SUTD|UCL|LSE|KCL|QMUL|UCLA|USC)\b",
     re.IGNORECASE,
 )
 _NATURAL_CLEAR_PATTERNS: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
@@ -311,7 +313,8 @@ async def _dispatch_locked(
 
     working_message = effective_task_message(message)
     history = await _load_history(session, chat_session.id)
-    classification = (
+    school_request = is_school_only_message(working_message) or asks_to_switch_school(working_message)
+    classification = {"intent": "search", "stage": "explore", "refs": []} if school_request else (
         await classify_message(working_message, history)
         if working_message else {
             "intent": "general",
@@ -388,10 +391,11 @@ async def _dispatch_locked(
         search_agent = SearchAgent(session=session)
         # 条件提取与边界判断必须读取同一段“最终有效话术”。否则“看 UCL，
         # 算了，当我没说”会在边界层撤回，却又被提取器写回 UCL。
+        pending_school = boundary.relation == "clarify" and asks_to_switch_school(working_message)
         query_understanding = await understand_query(
             working_message,
             previous_filters=previous_visible_filters,
-        ) if working_message else QueryUnderstanding()
+        ) if working_message and not pending_school else QueryUnderstanding()
         turn_extracted = dict(query_understanding.extracted_filters)
         boundary = detect_task_boundary(
             working_message,
@@ -459,6 +463,10 @@ async def _dispatch_locked(
         *natural_clear_fields,
         *((query_understanding.remove_fields if query_understanding else []) or []),
     ]))
+    if {"price_min", "price_max"} <= cleared_this_turn and any(
+        (source or {}).get("rent_period") for source in (previous_visible_filters, context_filters, filters)
+    ):
+        cleared_this_turn.add("rent_period")
     previously_cleared = set(_normalize_clear_fields(
         previous_state.get("_cleared_filters") or []
     ))
@@ -466,6 +474,9 @@ async def _dispatch_locked(
     # 优先级最高，避免 stale context_filters 把用户刚说的“不限”写回来。
     context_for_request = context_filters if boundary.relation != "new" else None
     reset_fields = set(boundary.reset_fields)
+    if query_understanding and (reset_fields or cleared_this_turn or boundary.relation == "new"):
+        # 改写发生在任务边界生效前，清除或换校后不得向学生展示或召回旧条件。
+        query_understanding.rewritten_query = working_message
     if context_for_request:
         context_for_request = {
             key: value for key, value in context_for_request.items()
@@ -633,7 +644,7 @@ async def _dispatch_locked(
                 "original": message,
                 "rewritten": working_message,
                 "kind": "cache",
-                "used_llm": bool(turn_extracted),
+                "used_llm": bool(query_understanding and query_understanding.used_llm),
             },
             "_reply_streamed": False,
         })
@@ -765,11 +776,11 @@ async def _dispatch_locked(
         _remove_cleared_filters(turn_summary_filters, response_clears)
         result["query_rewrite"] = {
             "original": message,
-            "rewritten": working_message,
-            "kind": "exact",
-            "used_llm": bool(extracted),
+            "rewritten": (query_understanding.rewritten_query if query_understanding else "") or working_message,
+            "kind": query_understanding.query_kind if query_understanding else "exact",
+            "used_llm": bool(query_understanding and query_understanding.used_llm),
         }
-        result["sources"] = [{"label": "公寓与户型实时数据", "status": "verified"}]
+        result["sources"] = search_result.get("sources") or []
         result["quick_replies"] = _search_quick_replies(search_result)
         result["links"] = [
             {"label": "打开搜索页", "to": "/search"},
@@ -1504,7 +1515,7 @@ def _clear_confirmation(cleared_fields: set[str]) -> str:
     if cleared_fields == set(_CLEARABLE_FILTER_KEYS):
         return "已清空全部筛选条件，并为你展示全部公寓。"
     groups = (
-        ({"price_min", "price_max"}, "预算"),
+        ({"price_min", "price_max", "rent_period"}, "预算"),
         ({"currency"}, "币种"),
         ({"country"}, "国家"),
         ({"city", "district"}, "城市/区域"),
@@ -1559,10 +1570,7 @@ def _country_label(country: str | None) -> str:
 
 
 def _referenced_institution(message: str, filters: dict[str, Any]) -> str | None:
-    match = _INSTITUTION_ABBR_PATTERN.search(message)
-    if match:
-        return match.group(1).upper()
-    institution = filters.get("institution")
+    institution = extract_message_anchors(message).get("institution") or filters.get("institution")
     return str(institution).strip() if institution else None
 
 
@@ -1581,7 +1589,7 @@ async def _answer_candidate_detail(
     ))
     by_id = {unit.id: unit for unit in units}
     school_name = _referenced_institution(message, filters)
-    asks_commute = bool(re.search(r"(?:离|到|多远|多久|通勤|步行|公交|开车)", message))
+    asks_commute = bool(re.search(r"(?:离|到|多远|通勤|步行|公交|开车|走路|地铁|骑车|骑行)", message))
     uni_info = None
     if asks_commute and school_name:
         uni_info = await SearchAgent(session=session)._lookup_institution(school_name)
@@ -1610,7 +1618,7 @@ async def _answer_candidate_detail(
                     "transit_min": cached.transit_min,
                     "walk_min": cached.walk_min,
                     "drive_min": cached.drive_min,
-                    "source": "db_cache",
+                    "source": cached.source or "db_cache",
                 }
             else:
                 fallback = _lookup_commute(school_name, district) if school_name else None
@@ -1682,6 +1690,17 @@ async def _answer_candidate_detail(
             f"所属公寓是「{institute_display_name}」。"
         )
 
+        if re.search(r"租金|价格|多少钱|周租|月租", message):
+            line += f"挂牌租金为 {_rent_label(unit)}。"
+        if re.search(r"入住|起租|租期", message):
+            line += f"最早入住日为 {unit.available_from}。" if unit.available_from else "最早入住日待确认。"
+            if unit.min_stay_months:
+                line += f"最短租期为 {unit.min_stay_months} 个月。"
+        if "面积" in message:
+            line += f"面积为 {unit.area_sqm:g} ㎡。" if unit.area_sqm else "面积待确认。"
+        if re.search(r"设施|卫浴|空调|有没有", message):
+            amenities = list(dict.fromkeys([*(unit.amenities or []), *(institute.amenities or [])]))
+            line += f"已登记配套有{'、'.join(amenities)}。" if amenities else "配套信息待确认。"
         if asks_commute:
             commute = _detail_commutes.get(unit_type_id)
             commute_parts: list[str] = []
@@ -1692,16 +1711,12 @@ async def _answer_candidate_detail(
                     commute_parts.append(f"步行约 {commute['walk_min']} 分钟")
                 if commute.get("drive_min"):
                     commute_parts.append(f"驾车约 {commute['drive_min']} 分钟")
-            elif school_name:
-                fallback = _lookup_commute(school_name, district)
-                if fallback:
-                    commute_parts.extend([
-                        f"公交约 {fallback[1]} 分钟",
-                        f"步行约 {fallback[0]} 分钟",
-                    ])
+                if commute.get("bike_min"):
+                    commute_parts.append(f"骑行约 {commute['bike_min']} 分钟")
             destination = (uni_info or {}).get("name") or school_name or "该学校"
             if commute_parts:
-                line += f"到 {destination}，{'，'.join(commute_parts)}。"
+                estimate = "（估算）" if commute.get("source") in {"lookup_table", "haversine_fallback"} else ""
+                line += f"到 {destination}，{'，'.join(commute_parts)}{estimate}。"
             else:
                 line += f"目前没有到 {destination} 的已核验通勤时长。"
         lines.append(line)
@@ -1774,6 +1789,7 @@ def _build_state_summary(stage: str, filters: dict[str, Any]) -> dict[str, Any]:
         "country": "国家", "currency": "币种", "city": "城市", "district": "区域", "institution": "学校",
         "institute_id": "公寓ID",
         "price_min": "最低预算", "price_max": "预算上限", "bedrooms": "卧室",
+        "rent_period": "计租周期",
         "bathrooms": "卫浴", "property_type": "户型", "room_type": "房型",
         "amenities": "设施", "area_min": "最小面积", "area_max": "最大面积",
         "available_from": "入住", "min_lease_months": "最短租期",
@@ -1794,5 +1810,21 @@ def _build_state_summary(stage: str, filters: dict[str, Any]) -> dict[str, Any]:
             )
         else:
             value_text = str(value)
+        if key == "rent_period":
+            value_text = {"weekly": "每周", "monthly": "每月"}.get(value_text, value_text)
+        elif key in ("room_type", "property_type"):
+            if key == "room_type" and value == filters.get("property_type"):
+                continue
+            value_text = {"studio": "Studio 独立套间", "shared": "合租"}.get(value_text, value_text)
+        elif key == "available_from" and re.fullmatch(r"\d{8}", value_text):
+            value_text = f"{value_text[:4]}-{value_text[4:6]}-{value_text[6:]}"
+        elif key in ("min_lease_months", "max_lease_months"):
+            if filters.get("min_lease_months") == filters.get("max_lease_months"):
+                if key == "max_lease_months":
+                    continue
+                label_map[key] = "租期"
+            value_text += " 个月"
+        elif key in ("price_min", "price_max"):
+            value_text = value_text.removesuffix(".0")
         chips.append({"key": key, "label": f"{label_map[key]}：{value_text}"})
     return {"stage": stage, "filters": filters, "chips": chips}

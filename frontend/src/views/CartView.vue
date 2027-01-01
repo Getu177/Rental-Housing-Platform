@@ -84,7 +84,7 @@
             {{ item.reason }}
           </div>
           <div class="cart-house-foot">
-            <span class="cart-house-price">{{ formatRent(item.property) }}<i>/月</i></span>
+            <span class="cart-house-price">{{ formatRent(item.property) }}<i>{{ item.property.rent_period === 'weekly' ? '/周' : item.property.rent_period === 'monthly' ? '/月' : ' · 周期待确认' }}</i></span>
             <el-button size="small" text type="primary" @click.stop="goDetail(item)">查看公寓与户型</el-button>
           </div>
         </div>

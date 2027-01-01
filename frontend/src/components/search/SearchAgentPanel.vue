@@ -210,6 +210,7 @@
 </template>
 
 <script setup lang="ts">
+import { agentStayQuery } from '@/utils/stayQuery'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
@@ -825,13 +826,13 @@ function openProperty(propertyId: number, emittedInstituteId?: number) {
     void router.push({
       name: 'building-detail',
       params: { id: instituteId },
-      query: { unit_type_id: String(propertyId) },
+      query: { ...agentStayQuery(props.filters), unit_type_id: String(propertyId) },
     })
   } else {
     void router.push({
       name: 'property-detail',
       params: { id: propertyId },
-      query: { unit_type_id: String(propertyId) },
+      query: { ...agentStayQuery(props.filters), unit_type_id: String(propertyId) },
     })
   }
 }

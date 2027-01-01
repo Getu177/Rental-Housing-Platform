@@ -8,7 +8,7 @@ import logging
 import re
 from typing import Any
 
-from app.services.llm_service import get_llm_service
+from app.services.llm_service import get_agent_llm_service as get_llm_service
 
 logger = logging.getLogger(__name__)
 
@@ -149,8 +149,10 @@ async def classify_message(
             routing = "agent" if complexity > 0.5 else "fast"
         faq_topic = result.get("faq_topic") if intent == "faq" else None
         faq_confidence = result.get("faq_confidence") if intent == "faq" else None
-        refs = [r for r in result.get("refs", []) if isinstance(r, int)]
-        refs = refs or parse_refs(message)
+        # 明确的“第一套”等序号以用户原话为准，模型仅补充隐式指代。
+        refs = parse_refs(message)
+        if not refs and re.search(r"这套|那套|这个|那个|刚才|上一个|上一套", message):
+            refs = [r for r in result.get("refs", []) if isinstance(r, int)]
         return {
             "intent": intent, "sub_intent": sub_intent, "stage": stage,
             "complexity": complexity, "confidence": confidence, "routing": routing,

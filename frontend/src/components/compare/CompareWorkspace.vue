@@ -69,7 +69,7 @@
           <div v-else class="selection-placeholder">暂无图</div>
           <div>
             <strong>{{ unitTitle(item.property) }}</strong>
-            <span>{{ item.property.institute_name || '所属公寓' }} · {{ formatUnitRent(item.property) }}/月</span>
+            <span>{{ item.property.institute_name || '所属公寓' }} · {{ formatUnitRent(item.property) }}</span>
           </div>
         </article>
       </div>
@@ -98,7 +98,7 @@
           <button class="pin-remove" aria-label="移出对比" @click="removeFromCompare(item.id)"><el-icon><Close /></el-icon></button>
           <span class="pin-institute">{{ item.detail?.institute_name || '所属公寓' }}</span>
           <strong @click="goDetail(item.id)">{{ itemTitle(item.id) }}</strong>
-          <b>{{ formatItemRent(item) }}/月</b>
+          <b>{{ formatItemRent(item) }}</b>
         </article>
       </section>
 
@@ -191,7 +191,7 @@
                 <img v-for="(url, index) in unitImages(item.detail).slice(0, 4)" :key="`${url}-${index}`" :src="url" alt="" />
               </div>
               <div v-else class="image-empty"><el-icon :size="30"><PictureFilled /></el-icon><span>暂无户型图片</span></div>
-              <b>{{ formatItemRent(item) }}/月</b>
+              <b>{{ formatItemRent(item) }}</b>
             </article>
           </div>
         </section>
@@ -512,9 +512,13 @@ function itemPrice(item: ComparisonItem): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
+function rentSuffix(period?: string | null): string {
+  return period === 'weekly' ? '/周' : period === 'monthly' ? '/月' : ' · 周期待确认'
+}
+
 function formatUnitRent(property: PropertySearchResult): string {
   const currency = property.currency || countryToCurrency(property.country)
-  return formatPrice(property.base_rent ?? property.price_monthly, currency, property.country)
+  return formatPrice(property.base_rent ?? property.price_monthly, currency, property.country) + rentSuffix(property.rent_period)
 }
 
 function formatItemRent(item: ComparisonItem): string {
@@ -522,7 +526,7 @@ function formatItemRent(item: ComparisonItem): string {
   if (price == null) return '价格待确认'
   if (!item.detail) return `${price.toLocaleString('zh-CN')}（币种待确认）`
   const currency = item.detail.currency || countryToCurrency(item.detail.country)
-  return formatPrice(price, currency, item.detail.country)
+  return formatPrice(price, currency, item.detail.country) + rentSuffix(item.detail.rent_period)
 }
 
 function typeLabel(item: ComparisonItem): string {
@@ -567,18 +571,18 @@ function leaseMonths(item: ComparisonItem): number | null {
 
 const currenciesComparable = computed(() => {
   const currencies = items.value.map((item) => {
-    if (!item.detail) return null
-    return item.detail.currency || countryToCurrency(item.detail.country)
+    if (!item.detail?.rent_period || !item.detail.currency) return null
+    return item.detail.currency + '/' + item.detail.rent_period
   })
   return currencies.every(Boolean) && new Set(currencies).size === 1
 })
 
 const dimensions = computed<Dimension[]>(() => [
   {
-    key: 'price', label: '月租金',
+    key: 'price', label: '租金',
     display: formatItemRent,
     value: (item) => currenciesComparable.value ? itemPrice(item) : null,
-    higherBetter: false, winnerTag: '同币种更低',
+    higherBetter: false, winnerTag: '同币种同周期更低',
   },
   {
     key: 'commute', label: '通勤',
@@ -647,8 +651,8 @@ const tradeoffItems = computed<TradeoffItem[]>(() => {
     if (price != null && comparablePrices.length >= 2) {
       const lowest = Math.min(...comparablePrices)
       const highest = Math.max(...comparablePrices)
-      if (highest > lowest && price === lowest) pros.push(`同币种月租最低：${formatItemRent(item)}`)
-      if (highest > lowest && price === highest) cons.push(`同币种月租较高：${formatItemRent(item)}`)
+      if (highest > lowest && price === lowest) pros.push(`同币种同周期租金最低：${formatItemRent(item)}`)
+      if (highest > lowest && price === highest) cons.push(`同币种同周期租金较高：${formatItemRent(item)}`)
     }
     if (Number.isFinite(area) && area > 0 && knownAreas.length >= 2) {
       const smallest = Math.min(...knownAreas)
@@ -741,7 +745,7 @@ interface SpecRow {
 }
 
 const specRows = computed<SpecRow[]>(() => [
-  { label: '月租金', get: (item) => `${formatItemRent(item)}/月` },
+  { label: '租金', get: (item) => `${formatItemRent(item)}` },
   { label: '所属公寓', get: (item) => item.detail?.institute_name || '—' },
   { label: '户型类型', get: typeLabel },
   { label: '卧室 / 卫生间', get: (item) => `${item.detail?.bedrooms ?? item.enriched?.bedrooms ?? '—'} / ${item.detail?.bathrooms ?? item.enriched?.bathrooms ?? '—'}` },

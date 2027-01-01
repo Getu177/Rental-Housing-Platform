@@ -1,102 +1,61 @@
+<!-- 学生端公寓与户型卡片，展示与候选清单一致的报价 -->
 <template>
-  <div class="property-card" @click="goDetail">
-    <!-- Image -->
+  <article class="property-card" @click="goDetail">
     <div class="card-image">
-      <img
-        v-if="primaryImageUrl"
-        :src="primaryImageUrl"
-        :alt="p.title"
-        class="property-img"
-      />
+      <img v-if="primaryImageUrl && failedImage !== primaryImageUrl" class="property-img"
+        :src="primaryImageUrl" :alt="p.title" loading="lazy" @error="failedImage = primaryImageUrl" />
       <div v-else class="image-placeholder">
-        <el-icon :size="40" color="#c0c4cc"><PictureFilled /></el-icon>
+        <el-icon :size="32"><PictureFilled /></el-icon>
         <span>暂无图片</span>
       </div>
-      <!-- Match Badge -->
-      <span v-if="showSimilarity && property.similarity != null" class="match-badge">
+      <span v-if="showSimilarity && property.similarity != null" class="image-label">
         匹配 {{ (property.similarity * 100).toFixed(0) }}%
       </span>
-      <!-- District Tag -->
-      <span class="district-badge">{{ p.district }}</span>
+      <span v-else-if="p.district" class="image-label"><el-icon><LocationFilled /></el-icon>{{ p.district }}</span>
+      <el-tooltip v-if="canUseCart" :content="cartLabel" placement="top">
+        <button class="add-cart-btn" :class="{ 'is-added': inCart }" :disabled="busy"
+          :aria-label="cartLabel" :aria-pressed="inCart" @click.stop="handleToggleCart">
+          <el-icon><Check v-if="inCart" /><Plus v-else /></el-icon>
+        </button>
+      </el-tooltip>
     </div>
-
-    <!-- Info -->
     <div class="card-body">
       <h3 class="card-title" :title="p.title">{{ p.title }}</h3>
-
-      <!-- 户型类型标签 -->
-      <div class="card-tags" v-if="property.unit_type_tags?.length">
-        <el-tag v-for="t in property.unit_type_tags" :key="t" size="small" type="info" effect="plain">{{ t }}</el-tag>
-      </div>
-
-      <!-- 公寓配套 -->
-      <div class="card-amenities" v-if="property.amenities?.length">
-        <el-tag v-for="a in property.amenities.slice(0,4)" :key="a" size="small" effect="plain" round class="amenity-tag">{{ a }}</el-tag>
-        <el-tag v-if="property.amenities.length > 4" size="small" effect="plain" round class="amenity-tag">+{{ property.amenities.length - 4 }}</el-tag>
-      </div>
-
-      <!-- ── 通勤时间（仅学校模式） ── -->
-      <div v-if="commute" class="commute-row">
-        <span class="commute-item" title="步行"><span class="commute-icon">🚶</span>{{ commute.walk_min }}min</span>
-        <span class="commute-item" title="骑行"><span class="commute-icon">🚲</span>{{ commute.bike_min }}min</span>
-        <span class="commute-item" title="驾车"><span class="commute-icon">🚗</span>{{ commute.drive_min }}min</span>
-        <span class="commute-item" title="公交"><span class="commute-icon">🚌</span>{{ commute.transit_min }}min</span>
-      </div>
-      <div v-if="commute" class="commute-dist">📍 {{ commute.dist_km }}km 到学校</div>
-
-      <p class="card-address" :title="p.address">
-        <el-icon :size="14"><LocationFilled /></el-icon>
-        {{ p.address }}
-      </p>
-
+      <p v-if="p.address" class="card-address" :title="p.address">{{ p.address }}</p>
       <div v-if="entity === 'unit-type'" class="card-facts">
-        <span>{{ p.bedrooms }}室{{ p.bathrooms }}卫</span>
+        <span v-if="p.bedrooms != null && p.bathrooms != null">{{ p.bedrooms }}室{{ p.bathrooms }}卫</span>
         <span v-if="p.area_sqm != null">{{ p.area_sqm }}㎡</span>
       </div>
-
+      <div v-if="commute" class="commute">
+        <b>{{ commute.is_estimated === false ? '路线参考' : '通勤估算' }} · 距学校 {{ commute.dist_km }} km</b>
+        <div class="commute-row">
+          <span>步行 {{ commute.walk_min }} 分</span><span>公交 {{ commute.transit_min }} 分</span>
+          <span>骑行 {{ commute.bike_min }} 分</span><span>驾车 {{ commute.drive_min }} 分</span>
+        </div>
+      </div>
+      <div v-if="property.unit_type_tags?.length || property.amenities?.length" class="card-tags">
+        <span v-for="t in property.unit_type_tags" :key="t" class="unit-tag">{{ t }}</span>
+        <span v-for="a in property.amenities?.slice(0, 3)" :key="a">{{ a }}</span>
+        <span v-if="property.amenities && property.amenities.length > 3" :title="property.amenities.slice(3).join('、')">+{{ property.amenities.length - 3 }}</span>
+      </div>
+      <div class="card-meta">
+        <span v-if="property.available_from">{{ property.available_from }} 起可住</span>
+        <span v-else-if="entity === 'building'">入住日期待确认</span>
+        <span v-if="property.can_book === false" class="consult">需咨询预订</span>
+        <span v-if="property.safety_score != null">安全评分 {{ property.safety_score.toFixed(1) }}/5</span>
+      </div>
       <div class="card-footer">
         <div class="price-block">
-          <span class="card-price">{{ formatPrice(p.price_monthly, p.currency) }}</span>
-          <span class="price-unit">{{ property.rent_period === 'weekly' ? '/周' : '/月' }}</span>
-        </div>
-        <!-- 安全评分 — 与 BuildingDetail 统一格式：x.x/5 -->
-        <div v-if="property.safety_score != null" class="safety-badge" :class="safetyLevel">
-          🛡 {{ property.safety_score.toFixed(1) }}<span class="safety-sub">/5</span>
+          <span class="card-price">{{ price }}</span>
+          <span v-if="hasPrice" class="price-unit">{{ period }}{{ entity === 'building' && period.startsWith('/') ? ' 起' : '' }}</span>
         </div>
         <div class="card-actions" @click.stop>
-          <el-button
-            v-if="showQuickBook"
-            size="small"
-            type="primary"
-            @click="handleBook"
-          >
-            预约看房
-          </el-button>
-          <el-button
-            size="small"
-            @click="openDetail"
-          >
-            查看详情
-          </el-button>
-          <el-tooltip
-            v-if="canUseCart"
-            :content="!authStore.isLoggedIn ? '登录后加入候选清单' : inCart ? '点击移出候选清单' : '加入候选清单'"
-            placement="top"
-          >
-            <button
-              class="add-cart-btn"
-              :class="{ 'is-added': inCart }"
-              :disabled="busy"
-              :aria-label="!authStore.isLoggedIn ? '登录后加入候选清单' : inCart ? '移出候选清单' : '加入候选清单'"
-              @click="handleToggleCart"
-            >
-              <el-icon><Check v-if="inCart" /><Plus v-else /></el-icon>
-            </button>
-          </el-tooltip>
+          <el-button v-if="showQuickBook" size="small" type="primary" @click="handleBook">预约看房</el-button>
+          <button class="detail-link" @click="openDetail">查看详情 <span aria-hidden="true">→</span></button>
         </div>
       </div>
     </div>
-  </div>
+  </article>
 </template>
 
 <script setup lang="ts">
@@ -104,14 +63,15 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { PictureFilled, LocationFilled, Plus, Check } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import type { Property, PropertySearchResult, PropertyType } from '@/types/property'
+import type { Property, PropertySearchResult } from '@/types/property'
 import { getImageUrl } from '@/utils/image'
-import { formatPrice, countryToCurrency } from '@/data/currency'
+import { formatPrice } from '@/data/currency'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import { toUserFriendly } from '@/services/api'
 
 export interface CommuteInfo {
+  is_estimated?: boolean
   dist_km: number
   walk_min: number
   bike_min: number
@@ -120,7 +80,7 @@ export interface CommuteInfo {
 }
 
 const props = defineProps<{
-  property: Property | PropertySearchResult
+  property: (Property | PropertySearchResult) & { can_book?: boolean }
   showSimilarity?: boolean
   showQuickBook?: boolean
   commute?: CommuteInfo | null
@@ -142,26 +102,37 @@ const authStore = useAuthStore()
 const cartStore = useCartStore()
 
 const busy = ref(false)
-// 兼容新旧字段名 — 公寓数据(Institute)用 min_rent/primary_image，户型数据(UnitType)用 base_rent/images
+const failedImage = ref('')
+const entity = computed(() => props.entity ?? 'unit-type')
 const p = computed(() => ({
   ...props.property,
   title: props.property.name || props.property.title || props.property.unit_type_name || '未命名',
-  price_monthly: props.property.min_rent ?? props.property.price_monthly ?? props.property.base_rent ?? 0,
-  currency: props.property.currency || countryToCurrency(props.property.country),
-  district: props.property.district || props.property.institute_name || props.property.city || '',
-  property_type: props.property.property_type || '1-bed',
-  bedrooms: props.property.avg_bedrooms ?? props.property.bedrooms ?? 0,
-  bathrooms: props.property.bathrooms ?? 1,
-  area_sqm: props.property.area_sqm ?? null,
+  district: props.property.district || props.property.city || '',
   address: props.property.address || props.property.institute_address || '',
-  // 图片: 公寓用 primary_image，户型用 images[0]
-  primary_image_url: props.property.primary_image?.filename
-    ? (props.property.primary_image.filename.startsWith('http') ? props.property.primary_image.filename : `/api/v1/uploads/${props.property.primary_image.filename}`)
-    : props.property.images?.[0]?.filename
-      ? (props.property.images[0].filename.startsWith('http') ? props.property.images[0].filename : `/api/v1/uploads/${props.property.images[0].filename}`)
-      : null,
 }))
-const entity = computed(() => props.entity ?? 'unit-type')
+
+// 公寓用筛选后的代表户型起价。仅旧户型的明确月租字段可兼容月租标签。
+const rent = computed(() => entity.value === 'building'
+  ? p.value.min_rent
+  : (p.value.base_rent ?? p.value.price_monthly))
+const hasPrice = computed(() => Number.isFinite(Number(rent.value)) && Number(rent.value) > 0)
+const price = computed(() => {
+  if (!hasPrice.value) return '租金待确认'
+  if (!p.value.currency) return Number(rent.value).toLocaleString('zh-CN')
+  return formatPrice(rent.value, p.value.currency)
+})
+const period = computed(() => {
+  if (!p.value.currency) return '币种待确认'
+  if (p.value.rent_period === 'weekly') return '/周'
+  if (p.value.rent_period === 'monthly') return '/月'
+  if (!p.value.rent_period && entity.value === 'unit-type' && p.value.base_rent == null) return '/月'
+  return '周期待确认'
+})
+const primaryImageUrl = computed(() => {
+  const { primary_image, primary_image_url, images, image_urls } = p.value
+  return getImageUrl(primary_image?.filename || primary_image_url ||
+    images?.find(img => img.is_primary)?.filename || images?.[0]?.filename || image_urls?.[0])
+})
 const cartTargetId = computed<number | null>(() => (
   entity.value === 'building'
     ? (props.property.representative_unit_type_id ?? null)
@@ -169,14 +140,7 @@ const cartTargetId = computed<number | null>(() => (
 ))
 const canUseCart = computed(() => cartTargetId.value != null)
 const inCart = computed(() => cartTargetId.value != null && cartStore.has(cartTargetId.value))
-// 安全评分等级
-const safetyLevel = computed(() => {
-  const s = (props.property as any).safety_score
-  if (s == null) return ''
-  if (s >= 4) return 'safe-high'
-  if (s >= 3) return 'safe-mid'
-  return 'safe-low'
-})
+const cartLabel = computed(() => !authStore.isLoggedIn ? '登录后加入候选清单' : inCart.value ? '移出候选清单' : '加入候选清单')
 
 async function handleToggleCart() {
   if (busy.value || cartTargetId.value == null) return
@@ -200,81 +164,8 @@ async function handleToggleCart() {
   }
 }
 
-const typeLabels: Partial<Record<PropertyType, string>> = {
-  studio: '单间',
-  '1-bed': '一室',
-  '2-bed': '两室+',
-  shared: '合租',
-  house: '别墅',
-}
-
-const primaryImageUrl = computed(() => {
-  // 公寓数据 (Institute): 使用 primary_image_url
-  if (p.value.primary_image_url) return p.value.primary_image_url
-  // 户型数据 (UnitType): 使用 images 数组
-  const images = props.property.images
-  if (!images || images.length === 0) return null
-  const primary = images.find((img) => img.is_primary) || images[0]
-  return getImageUrl(primary.filename)
-})
-
-// Smart amenity tags inferred from property attributes
-const amenityTags = computed(() => {
-  const tags: string[] = []
-  const p = props.property
-
-  // District-based
-  if (p.district) {
-    if (/苏州|北京|上海|广州|深圳|杭州|南京|成都|武汉/.test(p.district)) {
-      tags.push(`${p.district}本地`)
-    } else if (/伦敦|曼彻斯特|爱丁堡|剑桥|牛津/.test(p.district)) {
-      tags.push('英国留学')
-    } else if (/纽约|洛杉矶|旧金山|波士顿|芝加哥/.test(p.district)) {
-      tags.push('美国留学')
-    } else if (/悉尼|墨尔本|布里斯班/.test(p.district)) {
-      tags.push('澳洲留学')
-    } else {
-      tags.push(p.district)
-    }
-  }
-
-  // Property type-based
-  if (p.property_type === '1-bed' || p.property_type === '2-bed') {
-    tags.push('电梯', 'WiFi')
-  } else if (p.property_type === 'studio') {
-    tags.push('独立卫浴', 'WiFi')
-  } else if (p.property_type === 'house') {
-    tags.push('车位', '全屋家电')
-  } else if (p.property_type === 'shared') {
-    tags.push('包水电', 'WiFi')
-  }
-
-  // Bedrooms-based
-  if (p.bedrooms >= 2) {
-    tags.push('近地铁')
-  }
-
-  // Price-based
-  if (p.price_monthly < 3000) {
-    tags.push('平价好房')
-  } else if (p.price_monthly > 8000) {
-    tags.push('精装修')
-  }
-
-  // Description keyword hints
-  if (p.description) {
-    if (/短租|短租/.test(p.description)) tags.push('短租支持')
-    if (/宠物|猫|狗/.test(p.description)) tags.push('可养宠物')
-    if (/暖气/.test(p.description)) tags.push('暖气')
-  }
-
-  // Deduplicate while preserving order
-  return [...new Set(tags)].slice(0, 5)
-})
-
 function goDetail() {
-  if (props.noNavigate) return
-  router.push(detailRoute.value)
+  if (!props.noNavigate) openDetail()
 }
 
 function handleBook() {
@@ -282,12 +173,18 @@ function handleBook() {
 }
 
 function openDetail() {
+  // 带具体户型的搜索结果另开详情，保留原页筛选、地图和滚动位置。
+  if (entity.value === 'building' && detailRoute.value.query.unit_type_id && route.name === 'search') {
+    window.open(router.resolve(detailRoute.value).href, '_blank', 'noopener')
+    return
+  }
   router.push(detailRoute.value)
 }
 
 const detailRoute = computed(() => {
   const query = { ...(props.linkQuery || {}) }
   if (entity.value === 'unit-type') query.unit_type_id = String(props.property.id)
+  else if (cartTargetId.value != null) query.unit_type_id = String(cartTargetId.value)
   return {
     name: 'building-detail',
     params: { id: String(entity.value === 'building' ? props.property.id : (props.property.institute_id || props.property.id)) },
@@ -298,245 +195,50 @@ const detailRoute = computed(() => {
 
 <style scoped>
 .property-card {
-  background: var(--bg-white);
-  border-radius: var(--radius);
-  overflow: hidden;
-  cursor: pointer;
-  transition: all 0.25s ease;
-  border: 1px solid var(--border);
-  height: 100%;
-  display: flex;
-  flex-direction: column;
+  min-width: 0; height: 100%; display: flex; flex-direction: column;
+  overflow: hidden; background: white; border: 1px solid var(--border);
+  border-radius: 16px; cursor: pointer; transition: box-shadow .2s, border-color .2s;
 }
-
-.property-card:hover {
-  transform: translateY(-4px);
-  box-shadow: var(--shadow-lg);
-  border-color: var(--primary);
-}
-
-/* ── Image ────────────────────────── */
-
+.property-card:hover { border-color: #b0d0c4; box-shadow: 0 8px 22px #16463710; }
 .card-image {
-  position: relative;
-  height: 200px;
-  background: #f5f7fa;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
+  position: relative; flex-shrink: 0; aspect-ratio: 1.86; max-height: 238px;
+  width: 100%; overflow: hidden; background: #e2eee9;
 }
-
-.property-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
+.property-img, .image-placeholder { display: flex; width: 100%; height: 100%; object-fit: cover; }
 .image-placeholder {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  color: #c0c4cc;
-  font-size: 13px;
+  flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  color: #58756b; font-size: 13px; background: linear-gradient(120deg, #e3efea, #eff3e8);
 }
-
-.match-badge {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  background: linear-gradient(135deg, #67c23a, #85ce61);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 4px 10px;
-  border-radius: 20px;
-  box-shadow: 0 2px 8px rgba(103, 194, 58, 0.3);
+.image-label, .add-cart-btn {
+  position: absolute; display: flex; align-items: center; background: #ffffffef;
+  color: var(--text-primary); border: none; box-shadow: 0 2px 8px #142f2a14;
 }
-
-.district-badge {
-  position: absolute;
-  bottom: 10px;
-  right: 10px;
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  font-size: 11px;
-  padding: 3px 10px;
-  border-radius: 4px;
+.image-label {
+  bottom: 12px; left: 12px; padding: 6px 10px; gap: 5px; border-radius: 7px;
+  font-size: 12px; max-width: calc(100% - 24px); overflow-wrap: anywhere;
 }
-
-/* ── Body ─────────────────────────── */
-
-.card-body {
-  padding: 14px 16px;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
+.add-cart-btn { top: 12px; right: 12px; justify-content: center; border-radius: 50%; width: 36px; height: 36px; font-size: 19px; cursor: pointer; }
+.add-cart-btn:hover, .add-cart-btn.is-added { color: white; background: var(--primary); }
+.card-body { flex: 1; display: flex; flex-direction: column; gap: 9px; padding: 17px; }
+.card-title, .card-address { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card-title { font-size: 18px; line-height: 1.35; }
+.card-address, .card-facts { color: var(--text-secondary); font-size: 13px; }
+.card-facts, .card-tags, .card-meta, .commute-row, .card-footer, .card-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
 }
-
-.card-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
-  margin-bottom: 8px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.card-tags {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-bottom: 6px;
-}
-
-/* ── Commute Row ── */
-.commute-row {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  flex-wrap: wrap;
-  margin-bottom: 2px;
-  padding: 6px 8px;
-  background: #f0f9eb;
-  border-radius: 6px;
-  font-size: 12px;
-}
-
-.commute-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  color: #5d8a3c;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.commute-icon {
-  font-size: 13px;
-}
-
-.commute-sep {
-  color: #c0d9b0;
-  margin: 0 6px;
-  font-size: 11px;
-}
-
-.commute-dist {
-  font-size: 11px;
-  color: #8a9c7a;
-  padding: 0 8px 4px 8px;
-  margin-bottom: 4px;
-}
-
-.card-amenities {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-bottom: 8px;
-}
-
-.amenity-tag {
-  font-size: 11px !important;
-  padding: 2px 10px !important;
-  background: #fdf6ec !important;
-  border-color: #f5dab1 !important;
-  color: #b88230 !important;
-}
-
-.card-address {
-  font-size: 12px;
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-bottom: 12px;
-}
-
-.card-facts {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 10px;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.card-footer {
-  margin-top: auto;
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-}
-
-.price-block {
-  display: flex;
-  align-items: baseline;
-  gap: 2px;
-}
-
-/* ── 安全评分 ── */
-.safety-badge {
-  font-size: 13px; font-weight: 600;
-  padding: 2px 10px; border-radius: 12px;
-  white-space: nowrap;
-}
-.safety-badge.safe-high { background: #e8f5e9; color: #2e7d32; }
-.safety-badge.safe-mid  { background: #fff8e1; color: #f57f17; }
-.safety-badge.safe-low  { background: #fbe9e7; color: #c62828; }
-.safety-sub { font-size: 10px; opacity: 0.7; font-weight: 400; margin-left: 1px; }
-
-.card-price {
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--danger);
-  line-height: 1;
-}
-
-.price-unit {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.card-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-/* 右下角绿色圆形「加入候选清单」按钮 */
-.add-cart-btn {
-  width: 26px;
-  height: 26px;
-  flex-shrink: 0;
-  border: none;
-  border-radius: 50%;
-  background: #67c23a;
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  box-shadow: 0 2px 6px rgba(103, 194, 58, 0.4);
-  transition: transform 0.15s, background 0.15s;
-}
-
-.add-cart-btn:hover:not(:disabled) {
-  transform: scale(1.12);
-  background: #5daf34;
-}
-
-.add-cart-btn.is-added {
-  background: #b3e19d;
-  cursor: default;
-  box-shadow: none;
-}
-
-.add-cart-btn :deep(.el-icon) {
-  font-size: 15px;
-}
+.card-tags { padding: 3px 0; }
+.card-tags span { font-size: 12px; color: var(--text-secondary); background: var(--bg); border-radius: 5px; padding: 4px 7px; overflow-wrap: anywhere; }
+.card-tags .unit-tag { color: var(--primary-dark); background: var(--primary-light); }
+.commute { font-size: 12px; line-height: 1.65; color: var(--text-secondary); }
+.commute b { color: var(--primary); }
+.commute-row { gap: 0 10px; }
+.card-meta { margin-top: auto; padding-top: 4px; font-size: 12px; color: var(--text-muted); justify-content: space-between; }
+.consult { color: #926022; }
+.card-meta:empty { padding: 0; }
+.card-footer { border-top: 1px solid var(--border-light); padding-top: 9px; justify-content: space-between; }
+.price-block { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; }
+.card-price { font-size: 19px; font-weight: 700; color: var(--primary); overflow-wrap: anywhere; }
+.price-unit { font-size: 12px; color: var(--text-secondary); }
+.detail-link { background: none; border: 0; font: inherit; font-size: 13px; font-weight: 600; color: var(--primary-dark); cursor: pointer; padding: 8px 0; }
+.detail-link:hover { text-decoration: underline; }
 </style>

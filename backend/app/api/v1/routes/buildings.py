@@ -8,6 +8,8 @@ DELETE /buildings/{id}     — 删除
 """
 import re
 import logging
+from datetime import date
+from decimal import Decimal
 from math import asin, cos, radians, sin, sqrt as _sqrt
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -19,9 +21,10 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_user, get_db_session, require_landlord
 from app.models.institute import Institute, InstituteStatus
-from app.models.unit_type import UnitType, UnitTypeStatus
+from app.models.unit_type import RentPeriod, UnitType, UnitTypeStatus
 from app.models.user import User
 from app.schemas.institute import InstituteCreate, InstituteUpdate
+from app.services.lease_pricing_service import pricing_notice
 from app.services.institute_access import can_manage_institute, managed_institute_filter
 from app.services.inventory_service import (
     annotate_effective_inventory,
@@ -152,38 +155,17 @@ def _move_qr_from_temp(value: str | None) -> str | None:
     return filename
 
 
-def _build_card(
-    b: Institute,
-    *,
-    price_min: int | None = None,
-    price_max: int | None = None,
-    property_type: str | None = None,
-) -> dict:
-    """构建公寓卡片数据，并选出符合本轮筛选的最低价代表户型。"""
-    uts = b.unit_types or []
-    available_uts = [ut for ut in uts if _is_rentable_unit_type(ut)]
-    matching_uts = [
-        ut
-        for ut in uts
-        if _unit_type_matches_filters(
-            ut,
-            b,
-            price_min=price_min,
-            price_max=price_max,
-            property_type=property_type,
-        )
+def _build_card(b: Institute) -> dict:
+    """查询已按同一组条件加载户型，代表价格、标签和可选户型均以此为准。"""
+    available_uts = [ut for ut in b.unit_types if _is_rentable_unit_type(ut)]
+    ref_ut = min(available_uts, key=lambda ut: (ut.base_rent, ut.id))
+    # 同楼可能同时有周租、月租或不同币种，不能将它们拼成一个价格区间。
+    comparable = [
+        ut.base_rent for ut in available_uts
+        if ut.currency == ref_ut.currency and ut.rent_period == ref_ut.rent_period
     ]
-    representative_unit_type = min(
-        matching_uts,
-        key=lambda ut: (
-            float(ut.base_rent) if ut.base_rent is not None else float("inf"),
-            int(ut.id),
-        ),
-        default=None,
-    )
-    prices = [float(ut.base_rent) for ut in available_uts if ut.base_rent]
-    min_rent = min(prices) if prices else None
-    max_rent = max(prices) if prices else None
+    min_rent = float(ref_ut.base_rent)
+    max_rent = float(max(comparable))
     primary = None
     for img in sorted(b.images or [], key=lambda x: x.sort_order):
         if img.is_primary:
@@ -199,13 +181,11 @@ def _build_card(
     # 户型标签列表（如 ["studio","1bed","2bed"]）
     pt_labels: dict = {"studio":"Studio","ensuite":"Ensuite","1bed":"一室","2bed":"两室","3bed":"三室","4bed":"四室","5bed+":"五室+","shared":"合租"}
     unit_type_tags = [pt_labels.get(v.value if hasattr(v,'value') else str(v), str(v)) for v in pt_set if v]
-    # 从代表户型取 rent_period / currency（若没有匹配户型则从全部可用户型取第一个）
-    ref_ut = representative_unit_type or (available_uts[0] if available_uts else None)
-    rent_period = _enum_value(ref_ut.rent_period) if ref_ut else None
-    currency = ref_ut.currency if ref_ut else None
+    notice = pricing_notice(ref_ut)
     return {
         "id": b.id, "name": b.name, "name_cn": b.name_cn, "address": b.address,
         "country": b.country, "city": b.city, "district": b.district,
+        "street": b.street, "postal_code": b.postal_code,
         "logo_url": b.logo_url, "description": b.description,
         "latitude": float(b.latitude) if b.latitude else None,
         "longitude": float(b.longitude) if b.longitude else None,
@@ -214,13 +194,15 @@ def _build_card(
         "couples_allowed": bool(b.couples_allowed) if b.couples_allowed is not None else False,
         "unit_type_count": len(available_uts),
         "unit_type_tags": unit_type_tags,
-        "representative_unit_type_id": (
-            representative_unit_type.id if representative_unit_type is not None else None
-        ),
+        "representative_unit_type_id": ref_ut.id,
+        "available_from": ref_ut.available_from.isoformat() if ref_ut.available_from else None,
+        "min_stay_months": ref_ut.min_stay_months,
+        "can_book": notice is None,
+        "booking_notice": notice,
         "min_rent": min_rent, "max_rent": max_rent,
         "avg_bedrooms": 0,
-        "currency": currency,
-        "rent_period": rent_period,
+        "currency": ref_ut.currency,
+        "rent_period": _enum_value(ref_ut.rent_period),
         "property_type": (
             aggregate_property_type.value
             if hasattr(aggregate_property_type, 'value')
@@ -272,29 +254,6 @@ def _is_rentable_unit_type(unit_type: UnitType) -> bool:
     )
 
 
-def _unit_type_matches_filters(
-    unit_type: UnitType,
-    institute: Institute,
-    *,
-    price_min: int | None,
-    price_max: int | None,
-    property_type: str | None,
-) -> bool:
-    """在同一个可租户型上同时应用价格和户型条件（设施为公寓级，不在此检查）。"""
-    if not _is_rentable_unit_type(unit_type):
-        return False
-    if price_min is not None and unit_type.base_rent < price_min:
-        return False
-    if price_max is not None and unit_type.base_rent > price_max:
-        return False
-    if property_type:
-        requested_type = property_type.strip().lower()
-        normalized_type = _PROPERTY_TYPE_ALIASES.get(requested_type, requested_type)
-        if _enum_value(unit_type.property_type) != normalized_type:
-            return False
-    return True
-
-
 def _building_has_amenities(building: Institute, required: list[str]) -> bool:
     """检查公寓是否包含所有要求的设施（公寓级，不涉及户型）。"""
     required_set = {str(item).strip().casefold() for item in required if str(item).strip()}
@@ -318,8 +277,12 @@ async def _search_buildings(
     city: str | None = None,
     institute_id: int | None = None,
     institute_ids: list[int] | None = None,
-    price_min: int | None = None,
-    price_max: int | None = None,
+    price_min: Decimal | None = None,
+    price_max: Decimal | None = None,
+    currency: str | None = None,
+    rent_period: RentPeriod | None = None,
+    move_in_date: date | None = None,
+    lease_months: int | None = None,
     property_type: str | None = None,
     amenities: list[str] | None = None,
     sort_by: str | None = None,
@@ -338,7 +301,6 @@ async def _search_buildings(
 
     stmt = (select(Institute)
             .options(selectinload(Institute.images))
-            .options(selectinload(Institute.unit_types))
             .where(Institute.status == InstituteStatus.active))
     if q:
         stmt = stmt.where(or_(
@@ -361,43 +323,36 @@ async def _search_buildings(
         if normalized_ids:
             stmt = stmt.where(Institute.id.in_(normalized_ids))
 
-    # “真实可租库存”、价格和户型都放进同一个相关 EXISTS，数据库可以在分页前
-    # 完成联合筛选。设施横跨 JSON/ARRAY 两种字段，留到下方做跨数据库兼容判断。
-    occupied_booking_count = occupied_booking_count_subquery()
-    unit_type_filter = select(UnitType.id).where(
-        UnitType.institute_id == Institute.id,
+    # 搜索、数据库排序和关系加载共用条件，确保每一项都落在同一个可租户型上。
+    conditions = [
         UnitType.deleted_at.is_(None),
         UnitType.status == UnitTypeStatus.available,
         UnitType.has_vacancy.is_(True),
         UnitType.available_count > 0,
-        occupied_booking_count < UnitType.total_count,
-    )
+        occupied_booking_count_subquery() < UnitType.total_count,
+        UnitType.base_rent > 0,
+    ]
     if price_min is not None:
-        unit_type_filter = unit_type_filter.where(UnitType.base_rent >= price_min)
+        conditions.append(UnitType.base_rent >= price_min)
     if price_max is not None:
-        unit_type_filter = unit_type_filter.where(UnitType.base_rent <= price_max)
+        conditions.append(UnitType.base_rent <= price_max)
+    if currency:
+        conditions.append(func.upper(UnitType.currency) == currency.upper())
+    if rent_period:
+        conditions.append(UnitType.rent_period == rent_period)
+    # 仅初筛已知可入住日期和最短租期，不推断整段租期的实时库存。
+    if move_in_date is not None:
+        conditions.append(UnitType.available_from <= move_in_date)
+    if lease_months is not None:
+        conditions.append(UnitType.min_stay_months <= lease_months)
     if property_type:
         requested_type = property_type.strip().lower()
         normalized_type = _PROPERTY_TYPE_ALIASES.get(requested_type, requested_type)
-        unit_type_filter = unit_type_filter.where(UnitType.property_type == normalized_type)
-    stmt = stmt.where(unit_type_filter.exists())
+        conditions.append(UnitType.property_type == normalized_type)
 
-    # Building 卡片的价格取所有 available、未删除户型的最低正租金；使用同一
-    # 相关子查询排序，可避免为价格排序全量加载公寓和关系。
-    min_rent = (
-        select(func.min(UnitType.base_rent))
-        .where(
-            UnitType.institute_id == Institute.id,
-            UnitType.deleted_at.is_(None),
-            UnitType.status == UnitTypeStatus.available,
-            UnitType.has_vacancy.is_(True),
-            UnitType.available_count > 0,
-            occupied_booking_count < UnitType.total_count,
-            UnitType.base_rent > 0,
-        )
-        .correlate(Institute)
-        .scalar_subquery()
-    )
+    matching = select(UnitType.id).where(UnitType.institute_id == Institute.id, *conditions).correlate(Institute)
+    stmt = stmt.where(matching.exists()).options(selectinload(Institute.unit_types.and_(*conditions)))
+    min_rent = matching.with_only_columns(func.min(UnitType.base_rent)).scalar_subquery()
     if sort_by == 'price_asc':
         stmt = stmt.order_by(func.coalesce(min_rent, 0).asc(), Institute.id.asc())
     elif sort_by == 'price_desc':
@@ -467,15 +422,8 @@ async def _search_buildings(
         except Exception:
             logger.exception("批量加载安全评分失败")
 
-    cards = [
-        _build_card(
-            building,
-            price_min=price_min,
-            price_max=price_max,
-            property_type=property_type,
-        )
-        for building in buildings
-    ]
+    # 若查询期间最后一间售出，则不再返回空卡片。
+    cards = [_build_card(b) for b in buildings if any(_is_rentable_unit_type(ut) for ut in b.unit_types)]
     for card in cards:
         card["safety_score"] = safety_map.get(card["institute_id"])
 
@@ -504,8 +452,12 @@ async def search_public_buildings(
     city: str | None = Query(default=None),
     institute_id: int | None = Query(default=None, ge=1),
     institute_ids: list[int] | None = Query(default=None),
-    price_min: int | None = Query(default=None),
-    price_max: int | None = Query(default=None),
+    price_min: Decimal | None = Query(default=None, ge=0, decimal_places=2),
+    price_max: Decimal | None = Query(default=None, ge=0, decimal_places=2),
+    currency: str | None = Query(default=None, pattern="^[a-zA-Z]{3}$"),
+    rent_period: RentPeriod | None = Query(default=None),
+    move_in_date: date | None = Query(default=None, description="最早可入住日不得晚于此日，排除未知日期"),
+    lease_months: int | None = Query(default=None, ge=1, description="预计租期，按最短租期初筛"),
     property_type: str | None = Query(default=None),
     amenities: list[str] | None = Query(default=None),
     sort_by: str | None = Query(default=None),
@@ -520,6 +472,7 @@ async def search_public_buildings(
         session, q=q, district=district, country=country, city=city,
         institute_id=institute_id, institute_ids=institute_ids,
         price_min=price_min, price_max=price_max, property_type=property_type,
+        currency=currency, rent_period=rent_period, move_in_date=move_in_date, lease_months=lease_months,
         amenities=amenities,
         sort_by=sort_by, near_lat=near_lat, near_lng=near_lng,
         near_distance_km=near_distance_km, skip=skip, limit=limit,
@@ -781,26 +734,36 @@ def _ev(obj, attr):
     return v.value if hasattr(v, 'value') else str(v)
 
 
-@router.get("/{building_id}/tenant-detail")
-async def get_tenant_building_detail(
-    building_id: int,
-    session: AsyncSession = Depends(get_db_session),
-) -> dict:
-    """租客端公寓详情 — 返回楼栋 + 户型 + 图片"""
-    b = await session.get(Institute, building_id,
-        options=[
-            selectinload(Institute.unit_types),
-            selectinload(Institute.images),
-            selectinload(Institute.bm),
-            selectinload(Institute.creator),
-            selectinload(Institute.staff),
-        ])
-    if not b or b.status != InstituteStatus.active:
-        raise HTTPException(status_code=404, detail="楼栋不存在")
+def _unit_images(ut: UnitType) -> list[dict]:
+    """优先按主图及排序号展示图片表，并补齐旧数据中仅保存在网址列表的图片。"""
+    images = []
+    seen = set()
+    for img in sorted(ut.images, key=lambda x: (not x.is_primary, x.sort_order, x.id)):
+        seen.add(img.filename.removeprefix("/api/v1/uploads/"))
+        images.append({"id": img.id, "filename": img.filename, "is_primary": img.is_primary,
+                       "sort_order": img.sort_order, "original_name": img.original_name})
+    for url in ut.image_urls or []:
+        if not url or not url.strip():
+            continue
+        key = url.strip().removeprefix("/api/v1/uploads/")
+        if key and key not in seen:
+            seen.add(key)
+            images.append({"id": None, "filename": url.strip(), "is_primary": not images,
+                           "sort_order": len(images), "original_name": key.rsplit("/", 1)[-1]})
+    return images
 
+
+async def _tenant_unit_types(session: AsyncSession, b: Institute) -> list[dict]:
+    """租客详情保留已租罄的户型并标记，未发布或下架户型不公开。"""
+    await annotate_effective_inventory(session, b.unit_types)
     uts = []
     for ut in (b.unit_types or []):
-        if ut.deleted_at is not None: continue
+        if ut.deleted_at is not None or ut.status == UnitTypeStatus.offline:
+            continue
+        rentable = _is_rentable_unit_type(ut)
+        count = min(ut.available_count, ut._effective_available_count) if rentable else 0
+        notice = pricing_notice(ut) if rentable else "该户型暂无可租房间，请联系顾问确认。"
+        images = _unit_images(ut)
         uts.append({
             "id": ut.id, "name": ut.name,
             "property_type": _ev(ut, 'property_type'),
@@ -812,16 +775,44 @@ async def get_tenant_building_detail(
             "deposit_type": _ev(ut, 'deposit_type'),
             "currency": ut.currency,
             "amenities": ut.amenities,
-            "image_urls": ut.image_urls,
+            "rent_period": _ev(ut, "rent_period"),
+            "image_urls": [image["filename"] for image in images],
+            "images": images,
+            "rental_requirements": ut.rental_requirements,
+            "special_offer": ut.special_offer,
             "description": ut.description,
             "available_from": ut.available_from.isoformat() if ut.available_from else None,
             "min_stay_months": ut.min_stay_months,
-            "has_vacancy": ut.has_vacancy,
+            "has_vacancy": rentable,
+            "is_rentable": rentable,
+            "can_book": notice is None,
+            "booking_notice": notice,
             "total_count": ut.total_count,
-            "available_count": ut.available_count,
+            "available_count": count,
             "status": _ev(ut, 'status') or "available",
             "created_at": ut.created_at.isoformat() if ut.created_at else None,
         })
+    return uts
+
+
+@router.get("/{building_id}/tenant-detail")
+async def get_tenant_building_detail(
+    building_id: int,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """租客端公寓详情 — 返回楼栋 + 户型 + 图片"""
+    b = await session.get(Institute, building_id,
+        options=[
+            selectinload(Institute.unit_types).selectinload(UnitType.images),
+            selectinload(Institute.images),
+            selectinload(Institute.bm),
+            selectinload(Institute.creator),
+            selectinload(Institute.staff),
+        ])
+    if not b or b.status != InstituteStatus.active:
+        raise HTTPException(status_code=404, detail="楼栋不存在")
+
+    uts = await _tenant_unit_types(session, b)
 
     # 安全评分
     safety_score = None
@@ -1166,42 +1157,9 @@ async def list_public_buildings(
     limit: int = Query(default=20, ge=1, le=100),
 ):
     """租客端公寓列表 — 每栋公寓为一张卡片"""
-    stmt = (
-        select(Institute)
-        .options(selectinload(Institute.images), selectinload(Institute.unit_types))
-        .where(Institute.status == InstituteStatus.active)
-        .order_by(Institute.id.desc())
-    )
-    if city:
-        stmt = stmt.where(Institute.address.ilike(f"%{city}%"))
-    if keyword:
-        stmt = stmt.where(or_(Institute.name.ilike(f"%{keyword}%"), Institute.address.ilike(f"%{keyword}%")))
-    result = await session.scalars(stmt.limit(limit))
-    buildings = list(result.unique())
-
-    items = []
-    for b in buildings:
-        primary = None
-        for img in (b.images or []):
-            if img.is_primary: primary = img.filename; break
-        if not primary and b.images: primary = b.images[0].filename
-        min_rent = None
-        for ut in (b.unit_types or []):
-            if ut.status.value == "available" and ut.base_rent:
-                rent = float(ut.base_rent)
-                if min_rent is None or rent < min_rent: min_rent = rent
-        items.append({
-            "id": b.id, "name": b.name, "address": b.address,
-            "country": b.country, "city": b.city, "district": b.district,
-            "street": b.street, "postal_code": b.postal_code,
-            "latitude": float(b.latitude) if b.latitude else None,
-            "longitude": float(b.longitude) if b.longitude else None,
-            "description": b.description, "amenities": b.amenities,
-            "min_rent": min_rent, "primary_image": primary,
-            "unit_type_count": len([ut for ut in (b.unit_types or []) if ut.status.value == "available"]),
-            "female_only": bool(b.female_only) if b.female_only is not None else False,
-            "couples_allowed": bool(b.couples_allowed) if b.couples_allowed is not None else False,
-        })
+    items = await _search_buildings(session, q=keyword, city=city, limit=limit)
+    for item in items:
+        item["primary_image"] = (item["primary_image"] or {}).get("filename")
     return {"items": items, "total": len(items)}
 
 
@@ -1211,17 +1169,12 @@ async def get_public_building(
     building_id: int, session: AsyncSession = Depends(get_db_session),
 ):
     """租客端公寓详情 — 含图集、配套、户型列表"""
-    from app.models.unit_type import UnitType
     b = await session.get(Institute, building_id, options=[
         selectinload(Institute.images),
-        selectinload(Institute.unit_types),  # Room 关系已移除（三层改两层重构）
+        selectinload(Institute.unit_types).selectinload(UnitType.images),
     ])
     if not b or b.status != InstituteStatus.active:
         raise HTTPException(404, "公寓不存在")
     images = [{"id": img.id, "filename": img.filename, "original_name": img.original_name, "sort_order": img.sort_order, "is_primary": img.is_primary} for img in sorted(b.images or [], key=lambda x: x.sort_order)]
-    unit_types = []
-    for ut in (b.unit_types or []):
-        if ut.deleted_at is not None:
-            continue
-        unit_types.append({"id": ut.id, "name": ut.name, "bedrooms": ut.bedrooms, "bathrooms": ut.bathrooms, "hall_count": ut.hall_count, "area_sqm": ut.area_sqm, "base_rent": ut.base_rent, "deposit_amount": ut.deposit_amount, "deposit_type": ut.deposit_type.value if ut.deposit_type and hasattr(ut.deposit_type, 'value') else ut.deposit_type, "amenities": ut.amenities, "image_urls": ut.image_urls, "description": ut.description, "min_stay_months": ut.min_stay_months, "status": ut.status.value if hasattr(ut.status, 'value') else ut.status})
+    unit_types = await _tenant_unit_types(session, b)
     return {"id": b.id, "name": b.name, "address": b.address, "country": b.country, "city": b.city, "district": b.district, "street": b.street, "postal_code": b.postal_code, "latitude": float(b.latitude) if b.latitude else None, "longitude": float(b.longitude) if b.longitude else None, "description": b.description, "amenities": b.amenities, "contact_phone": b.contact_phone, "images": images, "unit_types": unit_types, "female_only": bool(b.female_only) if b.female_only is not None else False, "couples_allowed": bool(b.couples_allowed) if b.couples_allowed is not None else False}

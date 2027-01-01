@@ -71,6 +71,7 @@ export interface AgentMemory {
  * 保留自然语言学校/机构名称，供后端查询理解使用。
  */
 export interface AgentFilters {
+  rent_period?: 'weekly' | 'monthly' | null
   country?: string | null
   currency?: string | null
   city?: string | null

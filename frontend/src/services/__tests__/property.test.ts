@@ -44,3 +44,12 @@ describe('propertyService.search', () => {
     now.mockRestore()
   })
 })
+
+it('保留原币、周租、金额小数及起租条件', async () => {
+  getMock.mockResolvedValueOnce({ data: [] })
+  const filters = { currency: 'GBP', rent_period: 'weekly' as const, price_max: 260.50, move_in_date: '2027-09-01', lease_months: 6 }
+  await propertyService.search(filters)
+  expect(getMock).toHaveBeenCalledWith('/buildings/public/search', expect.objectContaining({
+    params: expect.objectContaining(filters),
+  }))
+})

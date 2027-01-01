@@ -87,3 +87,14 @@ describe('RecPropertyCard 周边信息', () => {
     expect(nearby).not.toContain('数据待补充')
   })
 })
+
+it('AI 推荐卡保留周租的小数价格与计价周期', () => {
+  const rec = recommendation()
+  Object.assign(rec.property, { currency: 'GBP', base_rent: 250.5, rent_period: 'weekly' })
+  const wrapper = mount(RecPropertyCard, {
+    props: { rec, selected: false, inCart: false },
+    global: { plugins: [ElementPlus] },
+  })
+  expect(wrapper.text()).toContain('250.50/周')
+  expect(wrapper.text()).not.toContain('/月')
+})

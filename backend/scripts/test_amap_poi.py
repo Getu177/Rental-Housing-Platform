@@ -1,9 +1,11 @@
 """测试高德 API 返回地铁站数据，查看是否有线路信息"""
+import os
 import urllib.request
 import json
 
 url = 'https://restapi.amap.com/v3/place/around?key=REPLACE_WITH_MAP_API_KEY&location=120.6698,31.3158&keywords=%E5%9C%B0%E9%93%81%E7%AB%99&radius=3000&offset=3&extensions=all'
 
+url = url.replace('REPLACE_WITH_MAP_API_KEY', os.environ['AMAP_WEB_KEY'])
 resp = urllib.request.urlopen(url)
 data = json.loads(resp.read())
 

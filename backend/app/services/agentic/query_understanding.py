@@ -4,9 +4,15 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
+from datetime import date
+from decimal import Decimal
 from typing import Any
 
-from app.services.llm_service import get_llm_service
+from pydantic import ValidationError
+
+from app.schemas.agent import AgentFilters
+from app.services.llm_service import get_agent_llm_service as get_llm_service
+from app.services.search_task_boundary import extract_message_anchors, is_school_only_message
 
 
 QUERY_UNDERSTANDING_PROMPT = """你是海外租房搜索的查询理解模块。结合当前会话状态理解用户最新一句话，只输出 JSON。
@@ -18,6 +24,11 @@ QUERY_UNDERSTANDING_PROMPT = """你是海外租房搜索的查询理解模块。
 
 字段约束：
 - currency: CNY/GBP/SGD/USD/HKD
+- rent_period: 明说每周/周租填 weekly，每月/月租填 monthly。原币原周期，禁止换算。
+- available_from: 入住年月填 YYYYMM，具体日期填 YYYYMMDD。租期、面积、通勤、日期不是预算。
+- 只说学校时不填校区、区域、预算、房型、租期、通勤时间或入住日。城市用 city，不能当作 district。
+- “预算改成300”仅提取 price_max=300，不要更改之前的币种、周租或月租。改成合租只更新房型。
+- “2027年9月入住，租6个月，步行20分钟，每周不超过£350”仅以350为上限，勿补预算下限。
 - property_type: studio/1-bed/2-bed/shared/house
 - room_type: studio/ensuite/1bed/2bed/3bed+/shared
 - commute_mode: walking/bicycling/driving/transit
@@ -50,25 +61,21 @@ _VALID_FILTER_FIELDS = frozenset({
     "area_max", "min_lease_months", "max_lease_months", "available_from",
     "poi_requirements", "commute_mode", "commute_minutes", "institution",
     "institute_id", "female_only", "safety_score_min", "hard_filters",
-    "soft_preferences", "p2_highlights", "currency",
+    "soft_preferences", "p2_highlights", "currency", "rent_period",
 })
 _VALID_QUERY_KINDS = frozenset({"exact", "relative", "reference", "exploratory"})
 
-_CITY_HINTS = ("伦敦", "香港", "洛杉矶", "旧金山", "苏州", "园区")
-_INSTITUTION_HINTS: tuple[tuple[re.Pattern[str], str, str], ...] = (
-    (re.compile(r"(?<![A-Za-z])NUS(?![A-Za-z])|新加坡国立大学", re.IGNORECASE), "NUS", "SG"),
-    (re.compile(r"(?<![A-Za-z])NTU(?![A-Za-z])|南洋理工大学", re.IGNORECASE), "NTU", "SG"),
-    (re.compile(r"(?<![A-Za-z])UCLA(?![A-Za-z])|加州大学洛杉矶分校", re.IGNORECASE), "UCLA", "US"),
-    (re.compile(r"(?<![A-Za-z])UCL(?![A-Za-z])|伦敦大学学院", re.IGNORECASE), "UCL", "GB"),
-    (re.compile(r"(?<![A-Za-z])LSE(?![A-Za-z])|伦敦政治经济学院", re.IGNORECASE), "LSE", "GB"),
-    (re.compile(r"(?<![A-Za-z])HKU(?![A-Za-z])|香港大学", re.IGNORECASE), "HKU", "HK"),
-)
-_COUNTRY_HINTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"新加坡|Singapore", re.IGNORECASE), "SG"),
-    (re.compile(r"中国大陆|中国|China", re.IGNORECASE), "CN"),
-    (re.compile(r"英国|UK|United Kingdom", re.IGNORECASE), "GB"),
-    (re.compile(r"美国|USA|United States", re.IGNORECASE), "US"),
-    (re.compile(r"香港|Hong Kong", re.IGNORECASE), "HK"),
+_ROOM_TYPES = {
+    "studio": "studio", "开间": "studio", "独立套间": "studio", "单间": "studio",
+    "shared": "shared", "合租": "shared", "合租单间": "shared", "床位": "shared",
+    "ensuite": "ensuite", "独卫单间": "ensuite", "独立卫浴单间": "ensuite",
+    "一居": "1bed", "一室": "1bed", "1bed": "1bed",
+    "二居": "2bed", "两居": "2bed", "二室": "2bed", "两室": "2bed", "2bed": "2bed",
+    "三居": "3bed", "三室": "3bed", "3bed": "3bed",
+}
+_ROOM_PATTERN = re.compile(
+    r"独立卫浴单间|独卫单间|合租单间|独立套间|开间|单间|合租|床位|[一二两三][居室]"
+    r"|(?<![a-z])(?:studio|en[- ]?suite|shared|[123][- ]?bed)(?![a-z])", re.I,
 )
 _AMENITY_ALIASES = {
     "独立卫浴": ("独卫", "独立卫浴"),
@@ -114,27 +121,17 @@ class QueryUnderstanding:
 
 def _apply_explicit_location_hints(message: str, extracted: dict[str, Any]) -> None:
     """用确定性词典兜住高频学校与国家，避免分类模型漏掉显式地点。"""
-    for pattern, institution, country in _INSTITUTION_HINTS:
-        if pattern.search(message):
-            extracted["institution"] = institution
-            extracted["country"] = country
-            hard_filters = list(extracted.get("hard_filters") or [])
-            if "institution" not in hard_filters:
-                hard_filters.append("institution")
-            extracted["hard_filters"] = hard_filters
-            break
+    anchors = extract_message_anchors(message)
+    extracted.update(anchors)
+    if anchors.get("institution"):
+        hard_filters = list(extracted.get("hard_filters") or [])
+        if "institution" not in hard_filters:
+            hard_filters.append("institution")
+        extracted["hard_filters"] = hard_filters
 
-    if "country" not in extracted:
-        for pattern, country in _COUNTRY_HINTS:
-            if pattern.search(message):
-                extracted["country"] = country
-                break
-
-    # "新加坡"在当前数据模型中是国家市场，不应再作为中文 district 与
-    # 英文 Singapore 城市值做一次相互冲突的精确筛选。
-    if extracted.get("country") == "SG" and str(extracted.get("district") or "").lower() in {
-        "新加坡", "singapore",
-    }:
+    # “伦敦大学学院”中的伦敦是城市，不能同时作为区域去限制 Camden 等街区。
+    district = str(extracted.get("district") or "").strip()
+    if district and anchors.get("city") and anchors["city"] == extract_message_anchors(district).get("city"):
         extracted.pop("district", None)
 
 
@@ -164,8 +161,18 @@ def _apply_explicit_lease_hints(
         r"(?:租|住|租期(?:是|为)?)\s*(\d{1,2})\s*(?:个)?月",
         message,
     )
-    if exact_months:
-        months = max(1, int(exact_months.group(1)))
+    informal = re.search(r"(?:租期(?:是|为)?|租|住)\s*(半年|一年|两年|一学年|[一二两三四五六七八九十]+个月)", message)
+    if exact_months or informal:
+        if exact_months:
+            months = max(1, int(exact_months.group(1)))
+        else:
+            months = {
+                "半年": 6, "一年": 12, "两年": 24, "一个月": 1, "两个月": 2, "二个月": 2,
+                "三个月": 3, "四个月": 4, "五个月": 5, "六个月": 6, "七个月": 7,
+                "八个月": 8, "九个月": 9, "十个月": 10, "十一个月": 11, "十二个月": 12,
+            }.get(informal[1])
+            if not months:
+                return
         extracted["min_lease_months"] = months
         extracted["max_lease_months"] = months
         return
@@ -181,6 +188,63 @@ def _apply_explicit_lease_hints(
         extracted.pop("max_lease_months", None)
         if "max_lease_months" not in removed:
             removed.append("max_lease_months")
+
+
+_MONEY_UNIT = r"人民币|新加坡元|新币|新元|港元|港币|英镑|镑|美元|美金|元|块|GBP|SGD|HKD|USD|CNY|RMB|HK\$|S\$|US\$|[$£¥￥]"
+_BUDGET_PATTERN = re.compile(
+    rf"(?:(?P<prefix>{_MONEY_UNIT})\s*)?(?P<amount>\d{{1,3}}(?:[,，]\d{{3}})+|\d+)"
+    rf"(?P<fraction>\.\d+)?\s*(?P<scale>万|千|k(?!m))?\s*(?P<suffix>{_MONEY_UNIT})?",
+    re.IGNORECASE,
+)
+_CURRENCY_CODES = {
+    "GBP": ("英镑", "镑", "£"), "SGD": ("新币", "新加坡元", "新元", "S$"),
+    "HKD": ("港币", "港元", "HK$"), "USD": ("美元", "美金", "US$", "$"),
+    "CNY": ("人民币", "元", "块", "¥", "￥", "RMB"),
+}
+
+
+def _student_constraints(message: str) -> dict[str, Any]:
+    """在同一条消息内区分预算、入住时间、通勤分钟和租期，保留最后一次明确改价。"""
+    fields: dict[str, Any] = {}
+    for move in re.finditer(
+        r"(?<!\d)(20\d{2})[年/-](\d{1,2})(?:[月/-](\d{1,2})(?:日|号)?)?月?(?!\d)", message,
+    ):
+        try:
+            start = date(int(move[1]), int(move[2]), int(move[3] or 1))
+        except ValueError:
+            continue
+        if re.search(r"退租|搬出|到期|离开", message[move.end():move.end() + 4]):
+            continue
+        fields["available_from"] = start.strftime("%Y%m%d" if move[3] else "%Y%m")
+
+    for hit in _BUDGET_PATTERN.finditer(message):
+        left = message[max(0, hit.start() - 13):hit.start()].strip()
+        right = message[hit.end():hit.end() + 10].strip()
+        if re.match(r"年|(?:个)?月|日|号|室|卫|房|分|小时|㎡|平米|平方米|米|公里|km|min|bed|[-/]\d", right, re.I):
+            continue
+        unit = (hit["suffix"] or hit["prefix"] or "").upper()
+        money_context = re.search(r"(?:预算|租金|月租|周租|每月|每周|价格|上限|下限|budget|rent)[^，,。；\d]{0,8}$", left, re.I)
+        if not (unit or hit["scale"] or money_context or re.match(r"以内|以下|以上|左右|/(?:周|月)", right)):
+            continue
+        raw = re.sub(r"[,，]", "", hit["amount"]) + (hit["fraction"] or "")
+        if len(raw) > 14:
+            continue
+        amount = Decimal(raw) * {"万": 10000, "千": 1000, "k": 1000}.get((hit["scale"] or "").lower(), 1)
+        if amount <= 0:
+            continue
+        if unit:
+            fields["currency"] = next(code for code, aliases in _CURRENCY_CODES.items() if unit == code or unit in aliases)
+        if re.search(r"每周|周租|一周|weekly", left, re.I) or re.match(r"/周|每周|一周|pw\b|/w(?:eek)?\b", right, re.I):
+            fields["rent_period"] = "weekly"
+        elif re.search(r"每月|月租", left) or re.match(r"/月|每月|一个月|pcm\b", right, re.I):
+            fields["rent_period"] = "monthly"
+        if right.startswith("左右"):
+            fields.update(price_min=float(amount * Decimal("0.9")), price_max=float(amount * Decimal("1.1")))
+        elif re.search(r"(至少|不低于|下限)$", left) or right.startswith("以上"):
+            fields["price_min"] = float(amount)
+        else:
+            fields["price_max"] = float(amount)
+    return fields
 
 
 def _safe_filters(value: Any) -> dict[str, Any]:
@@ -213,45 +277,10 @@ def _rule_fallback(message: str, previous_filters: dict[str, Any]) -> QueryUnder
     if re.search(r"(不限区域|区域无所谓|取消地区)", message):
         remove_fields.append("district")
 
-    # 常见绝对预算；"左右"生成区间，"以上/至少"作为下限，其余作为上限。
-    money_match = re.search(
-        r"(?:预算|月租|租金)?\s*(至少|不低于)?\s*"
-        r"([0-9]+(?:\.[0-9]+)?)\s*(万|千|[kK])?\s*"
-        r"(?:人民币|英镑|镑|新币|美元|港币|元|块|£|S\$|\$)?\s*"
-        r"(以内|以下|不超过|左右|以上|不低于|至少)?",
-        message,
-    )
-    if money_match and (money_match.group(1) or money_match.group(4) or re.search(r"预算|月租|租金", message)):
-        amount = float(money_match.group(2))
-        multiplier = {"万": 10_000, "千": 1_000, "k": 1_000, "K": 1_000}.get(
-            money_match.group(3) or "", 1
-        )
-        amount *= multiplier
-        qualifier = money_match.group(1) or money_match.group(4)
-        if qualifier == "左右":
-            extracted["price_min"] = int(amount * 0.9)
-            extracted["price_max"] = int(amount * 1.1)
-        elif qualifier in {"以上", "不低于", "至少"}:
-            extracted["price_min"] = int(amount)
-        else:
-            extracted["price_max"] = int(amount)
+    extracted.update(_student_constraints(message))
 
-    currency_patterns = {
-        "GBP": r"(英镑|镑|£)",
-        "SGD": r"(新币|新加坡元|S\$)",
-        "HKD": r"(港币|港元|HK\$)",
-        "USD": r"(美元|美金|(?<![A-Z])\$)",
-        "CNY": r"(人民币|元|块|¥)",
-    }
-    for currency, pattern in currency_patterns.items():
-        if re.search(pattern, message, re.IGNORECASE):
-            extracted["currency"] = currency
-            break
-
-    for city in _CITY_HINTS:
-        if city in message:
-            extracted["district"] = city
-            break
+    if "园区" in message and "校园区" not in message:
+        extracted["district"] = "园区"
 
     district_match = re.search(
         r"(?:只看|想看|找|位于)\s*"
@@ -260,25 +289,24 @@ def _rule_fallback(message: str, previous_filters: dict[str, Any]) -> QueryUnder
         message,
         re.IGNORECASE,
     )
-    if district_match:
+    if district_match and not district_match[1].endswith("校"):
         extracted["district"] = district_match.group(1).strip()
 
-    institution = re.search(r"(?<![A-Za-z])([A-Z]{2,8})(?![A-Za-z])", message)
+    institution = re.search(r"(?<![A-Za-z])([A-Z]{2,8})(?![A-Za-z])\s*(?=附近|周边|校区|大学)", message)
     if institution:
         extracted["institution"] = institution.group(1)
     _apply_explicit_location_hints(message, extracted)
     _apply_location_switch_resets(previous_filters, extracted, remove_fields)
     _apply_explicit_lease_hints(message, extracted, remove_fields)
 
-    bedroom_match = re.search(r"(\d+)\s*(?:室|房|bed)", message, re.IGNORECASE)
+    bedroom_match = re.search(r"(?<!\d)([1-9])\s*(?:室|房|bed)", message, re.I)
     if bedroom_match:
         extracted["bedrooms"] = int(bedroom_match.group(1))
-    if re.search(r"(studio|单间|开间)", message, re.IGNORECASE):
-        extracted["property_type"] = "studio"
-        extracted["room_type"] = "studio"
-    elif re.search(r"(合租|shared|床位)", message, re.IGNORECASE):
-        extracted["property_type"] = "shared"
-        extracted["room_type"] = "shared"
+    for match in _ROOM_PATTERN.finditer(message):
+        if re.search(r"(?:不要|不想要|不看|排除|不考虑|不接受|不)\s*$", message[:match.start()]):
+            continue
+        room_type = _ROOM_TYPES[re.sub(r"[- ]", "", match[0].lower())]
+        extracted.update(property_type=room_type, room_type=room_type)
 
     amenities: list[str] = []
     removed_amenities: list[str] = []
@@ -297,16 +325,18 @@ def _rule_fallback(message: str, previous_filters: dict[str, Any]) -> QueryUnder
         remove_values["amenities"] = list(dict.fromkeys(removed_amenities))
 
     commute = re.search(
-        r"(步行|走路|公交|地铁|开车|骑车).{0,6}?(\d+)\s*分钟(?:以内|内|左右)?",
-        message,
+        r"(步行|走路|公交|地铁|公共交通|开车|自驾|骑车|骑行|通勤)[^\d，。；]{0,8}?"
+        r"(?:(\d{1,3})\s*(?:分钟|min(?:utes?)?)|半小时)", message, re.I,
     )
     if commute:
-        mode_text = commute.group(1)
-        extracted["commute_mode"] = {
-            "步行": "walking", "走路": "walking", "公交": "transit",
-            "地铁": "transit", "开车": "driving", "骑车": "bicycling",
-        }[mode_text]
-        extracted["commute_minutes"] = int(commute.group(2))
+        mode = {
+            "步行": "walking", "走路": "walking", "公交": "transit", "地铁": "transit",
+            "公共交通": "transit", "开车": "driving", "自驾": "driving",
+            "骑车": "bicycling", "骑行": "bicycling",
+        }.get(commute[1])
+        if mode:
+            extracted["commute_mode"] = mode
+        extracted["commute_minutes"] = int(commute[2] or 30)
 
     if re.search(r"(仅限女生|只要女生|女生公寓|female.?only)", message, re.IGNORECASE):
         extracted["female_only"] = True
@@ -396,6 +426,8 @@ async def understand_query(
 ) -> QueryUnderstanding:
     """结合短期状态理解查询；所有结构化输出均经过白名单校验。"""
     previous_filters = previous_filters or {}
+    if is_school_only_message(message):
+        return _rule_fallback(message, previous_filters)
     llm = get_llm_service()
     if not llm.is_available:
         return _rule_fallback(message, previous_filters)
@@ -414,14 +446,19 @@ async def understand_query(
             user_prompt,
             temperature=0.0,
             max_tokens=900,
-            model=None,  # 使用默认模型（settings.deepseek_chat_model）
         )
     except Exception:
         return _rule_fallback(message, previous_filters)
 
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or not isinstance(raw.get("extracted_filters"), dict):
         return _rule_fallback(message, previous_filters)
-    extracted = _safe_filters(raw.get("extracted_filters"))
+    for key in ("remove_fields", "explicit_memory_fields"):
+        if raw.get(key) is not None and not isinstance(raw[key], list):
+            return _rule_fallback(message, previous_filters)
+    try:
+        extracted = AgentFilters.model_validate(_safe_filters(raw["extracted_filters"])).model_dump(exclude_none=True)
+    except ValidationError:
+        return _rule_fallback(message, previous_filters)
     _apply_explicit_location_hints(message, extracted)
     remove_fields = [
         str(field_name) for field_name in (raw.get("remove_fields") or [])
@@ -433,9 +470,46 @@ async def understand_query(
         for key, value in (raw_remove_values.items() if isinstance(raw_remove_values, dict) else [])
         if str(key) in _VALID_FILTER_FIELDS and isinstance(value, list)
     }
-    deterministic_filters = _rule_fallback(message, previous_filters).extracted_filters
+    local = _rule_fallback(message, previous_filters)
+    deterministic_filters = local.extracted_filters
+    # 只变更用户本轮实际涉及的条件。避免模型在短追问中重写历史地点或按月重算周租。
+    evidence = {
+        "room_type": r"户型|房型|套间|合租|单间|室|居|开间|床位|studio|suite|shared|bed|room|flat",
+        "property_type": r"户型|房型|套间|合租|单间|室|居|开间|床位|整租|studio|suite|shared|bed|room|flat",
+        "currency": _MONEY_UNIT,
+        "rent_period": r"每[周月]|[周月]租|[一每]个?月|一周|/[周月]|/w|pw|weekly|monthly|pcm",
+        "price_min": r"至少|最低|下限|不低于|以上|左右|\d\s*(?:到|至|[-~–])\s*\d",
+        "price_max": r"预算|租金|[周月]租|贵|便宜|上限|价格|budget|rent|" + _MONEY_UNIT,
+        "available_from": r"入住|起租|搬入|搬进|搬家|move[- ]?in|20\d{2}[-/年]",
+        "min_lease_months": r"租期|长租|短租|中租|个月|半年|一年|months?|lease",
+        "max_lease_months": r"租期|长租|短租|中租|个月|半年|一年|months?|lease",
+        "commute_minutes": r"分钟|小时|min\b|minutes?",
+        "commute_mode": r"步行|走路|地铁|公交|公共交通|骑行|骑车|开车|自驾|walk|transit|cycl|driv",
+        "bedrooms": r"卧室|[一二两三四五\d](?:室|居|房|[- ]?bed)",
+        "institute_id": r"(?:公寓|楼栋)\s*#?\d+",
+    }
+    for field_name, pattern in evidence.items():
+        if field_name in extracted and not re.search(pattern, message, re.I):
+            extracted.pop(field_name)
+    if not deterministic_filters.get("institution") and not re.search(r"大学|学院|学校|校区|university|college", message, re.I):
+        for key in ("institution", "country", "city", "district"):
+            if key in extracted and str(extracted[key]).casefold() not in message.casefold():
+                extracted.pop(key)
+    if deterministic_filters.get("institution") and not re.search(r"区|街|路|附近|周边|area", message, re.I):
+        extracted.pop("district", None)
+    if not re.search(r"清|取消|撤|移除|去掉|不要|不限|无所谓|不限制|不考虑|不需要|remove|clear|any\b", message, re.I):
+        remove_fields = []
+        remove_values = {}
+    for key in local.remove_fields:
+        if key not in remove_fields:
+            remove_fields.append(key)
+    remove_values.update(local.remove_values)
     deterministic_fields = {
-        field_name for field_name in ("price_min", "price_max", "currency", "district")
+        field_name for field_name in (
+            "price_min", "price_max", "currency", "district", "rent_period",
+            "available_from", "commute_mode", "commute_minutes", "institution",
+            "country", "city", "room_type", "property_type", "bedrooms", "amenities",
+        )
         if field_name in deterministic_filters
     }
     for field_name in deterministic_fields:

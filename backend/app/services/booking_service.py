@@ -1,4 +1,6 @@
 """预约服务 — 基于 UnitType + 新 Booking 模型。"""
+from decimal import Decimal
+
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -8,6 +10,7 @@ from app.models.notification import NotificationType
 from app.models.unit_type import UnitType
 from app.schemas.booking import BookingCreate
 from app.services.notification_service import NotificationService
+from app.services.lease_pricing_service import pricing_notice
 
 
 class BookingService:
@@ -39,10 +42,17 @@ class BookingService:
 
         # 获取 UnitType 获取定价信息
         unit_type = await self.session.get(UnitType, unit_type_id)
-        deposit_amount = unit_type.deposit_amount if unit_type else 1000
-        base_rent = int(unit_type.base_rent) if unit_type and unit_type.base_rent else 0
-        service_fee = int(base_rent * 0.10) if base_rent else 0
-        institute_id = unit_type.institute_id if unit_type else None
+        if not unit_type:
+            raise ValueError("户型不存在")
+        if notice := pricing_notice(unit_type):
+            raise ValueError(notice)
+        deposit_amount = unit_type.deposit_amount
+        service_fee = int(unit_type.base_rent * Decimal("0.10"))
+        institute_id = unit_type.institute_id
+        # 旧入口同样以服务端月租为准，不接收客户端计算的订单总额。
+        months = booking_in.lease_months if booking_in else None
+        if months is not None and months < max(1, unit_type.min_stay_months):
+            raise ValueError(f"租期至少为 {unit_type.min_stay_months} 个月")
 
         booking = Booking(
             user_id=user_id,
@@ -55,8 +65,8 @@ class BookingService:
             deposit_amount=booking_in.deposit_amount if booking_in and booking_in.deposit_amount else deposit_amount,
             service_fee=booking_in.service_fee if booking_in and booking_in.service_fee else service_fee,
             deposit_status="unpaid",
-            lease_months=booking_in.lease_months if booking_in else None,
-            total_rent=booking_in.total_rent if booking_in else None,
+            lease_months=months,
+            total_rent=unit_type.base_rent * months if months is not None else None,
             application_data=booking_in.application_data if booking_in else None,
         )
         self.session.add(booking)

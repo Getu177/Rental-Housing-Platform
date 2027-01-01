@@ -1,12 +1,12 @@
 <template>
   <el-aside :class="['layout-sidebar', { collapsed, 'bm-sidebar': authStore.user?.role === 'landlord' }]" :width="collapsed ? '64px' : '200px'">
     <!-- 折叠切换按钮 -->
-    <div class="sidebar-toggle" @click="collapsed = !collapsed">
+    <button type="button" class="sidebar-toggle" :aria-label="collapsed ? '展开菜单' : '收起菜单'" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
       <el-icon :size="20">
         <Expand v-if="collapsed" />
         <Fold v-else />
       </el-icon>
-    </div>
+    </button>
     <el-menu :default-active="activeMenu" router class="sidebar-menu" :collapse="collapsed">
       <!-- 公共 -->
       <el-menu-item v-if="!authStore.isAdmin" index="/">
@@ -84,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   HomeFilled, Bell, DataAnalysis, User, Document, Warning,
@@ -97,15 +97,24 @@ const authStore = useAuthStore()
 
 // 侧边栏折叠状态 —— 持久化到 localStorage
 const SIDEBAR_KEY = 'sidebar_collapsed'
-const collapsed = ref(localStorage.getItem(SIDEBAR_KEY) !== 'false')
-
-watch(collapsed, (v) => localStorage.setItem(SIDEBAR_KEY, String(v)))
+const mobile = window.matchMedia?.('(max-width: 720px)')
+const collapsed = ref(mobile?.matches || localStorage.getItem(SIDEBAR_KEY) !== 'false')
+function resizeSidebar() {
+  collapsed.value = mobile?.matches || localStorage.getItem(SIDEBAR_KEY) !== 'false'
+}
+mobile?.addEventListener('change', resizeSidebar)
+onUnmounted(() => mobile?.removeEventListener('change', resizeSidebar))
+watch(() => route.path, () => { if (mobile?.matches) collapsed.value = true })
+watch(collapsed, (v) => {
+  if (!mobile?.matches) localStorage.setItem(SIDEBAR_KEY, String(v))
+})
 
 // 当前激活菜单高亮
 const activeMenu = computed(() => {
   const path = route.path
   if (path.startsWith('/orders') || path.startsWith('/admin/orders')) return '/orders/manage'
   if (path.startsWith('/admin')) return path
+  if (path === '/workspace/visit-messages') return '/bookings/landlord'
   if (path.startsWith('/bookings/')) return path
   if (path.startsWith('/buildings')) return '/buildings'
   if (path.startsWith('/unit-type')) return '/unit-type/manage'
@@ -138,6 +147,7 @@ const activeMenu = computed(() => {
 
 /* 折叠切换按钮 */
 .sidebar-toggle {
+  border:0; width:100%; background:transparent;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -166,5 +176,11 @@ const activeMenu = computed(() => {
 /* 折叠状态下菜单项居中 */
 .layout-sidebar.collapsed .sidebar-menu :deep(.el-menu-item) {
   justify-content: center;
+}
+@media(max-width:720px) {
+  .layout-sidebar.collapsed { width:46px !important }
+  .layout-sidebar.collapsed .sidebar-menu { width:46px }
+  .layout-sidebar.collapsed .sidebar-menu :deep(.el-menu-tooltip__trigger) { padding:0 11px !important }
+  .layout-sidebar:not(.collapsed) { position:fixed; inset:58px auto 0 0; z-index:1005; background:white; box-shadow:0 12px 26px #143f382b }
 }
 </style>

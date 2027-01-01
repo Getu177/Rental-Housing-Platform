@@ -32,3 +32,12 @@ describe('universityService.search', () => {
     })
   })
 })
+
+it('按编号查询非热门大学，接口返回其他学校时不借用坐标', async () => {
+  getMock.mockResolvedValueOnce({ data: [{ id: 51, name: 'UCL', latitude: 51, longitude: 0 }] })
+  expect(await universityService.byId(51)).toMatchObject({ id: 51, longitude: 0 })
+  expect(getMock).toHaveBeenCalledWith('/universities', { params: { university_id: 51, limit: 1 } })
+  getMock.mockResolvedValueOnce({ data: [{ id: 1 }] })
+  expect(await universityService.byId(51)).toBeUndefined()
+  expect(await universityService.byId(-1)).toBeUndefined()
+})

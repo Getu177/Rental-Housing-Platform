@@ -2,7 +2,7 @@
 <template>
   <div class="home-search-box">
     <!-- 标语 -->
-    <h1 class="hero-slogan">智能找房，一句话就够了</h1>
+    <h1 class="hero-slogan">在学校附近，<span>找到新家</span></h1>
 
     <!-- 模式切换 Tab -->
     <div class="search-tabs">
@@ -11,14 +11,14 @@
         @click="switchTab('search')"
       >
         <el-icon :size="16"><Search /></el-icon>
-        <span>搜索</span>
+        <span>按学校找房</span>
       </button>
       <button
         :class="['tab-btn', { active: activeTab === 'ai' }]"
         @click="switchTab('ai')"
       >
         <el-icon :size="16"><ChatDotRound /></el-icon>
-        <span>AI对话</span>
+        <span>AI 帮我找</span>
       </button>
     </div>
 
@@ -29,7 +29,7 @@
         <el-input
           ref="searchInputRef"
           v-model="query"
-          :placeholder="searchPlaceholder"
+          :placeholder="searchPlaceholder" aria-label="搜索学校、城市或区域"
           :prefix-icon="Search"
           size="large"
           class="unified-input"
@@ -37,15 +37,15 @@
           @blur="onSearchBlur"
           @input="onSearchInput"
           @keyup.enter="handleSearchSubmit"
+          @keydown.esc="showSuggestions = false"
         >
           <template #suffix>
             <el-button
               type="primary"
-              :disabled="!query.trim()"
-              @click="handleSearchSubmit"
+              @click="query.trim() ? handleSearchSubmit() : searchInputRef?.focus()"
               class="search-submit-btn"
               aria-label="搜索"
-            ><el-icon :size="18"><Search /></el-icon></el-button>
+            >找房 <span aria-hidden="true">→</span></el-button>
           </template>
         </el-input>
         <!-- 建议下拉 -->
@@ -76,12 +76,12 @@
                   <div class="suggestion-grid">
                     <div
                       v-for="city in filteredCities"
-                      :key="'pop-city-' + city.query.district + city.query.country"
+                      :key="'pop-city-' + city.name + city.country"
                       class="suggestion-card"
                       @mousedown.prevent="selectPopularCity(city)"
                     >
                       <span class="card-name">{{ cityLabel(city) }}</span>
-                      <span class="card-sub">{{ city.count }} 套房源</span>
+                      <span class="card-sub">{{ city.count }} 个户型</span>
                     </div>
                   </div>
                 </div>
@@ -130,12 +130,12 @@
                   <div class="suggestion-grid">
                     <div
                       v-for="city in matchingCities"
-                      :key="'match-city-' + city.query.district + city.query.country"
+                      :key="'match-city-' + city.name + city.country"
                       class="suggestion-card"
                       @mousedown.prevent="selectMatchingCity(city)"
                     >
                       <span class="card-name">{{ cityLabel(city) }}</span>
-                      <span class="card-sub">{{ city.count }} 套房源</span>
+                      <span class="card-sub">{{ city.count }} 个户型</span>
                     </div>
                   </div>
                 </div>
@@ -170,14 +170,14 @@
       <template v-else>
         <el-input
           v-model="query"
-          :placeholder="aiPlaceholder"
+          :placeholder="aiPlaceholder" aria-label="告诉 AI 你的找房需求"
           size="large"
           class="unified-input ai-input"
           :disabled="aiLoading"
           @keyup.enter="handleAiSearch"
         >
           <template #prefix>
-            <span style="font-size:18px">💬</span>
+            <el-icon><ChatDotRound /></el-icon>
           </template>
           <template #suffix>
             <el-button
@@ -196,13 +196,14 @@
     </div>
 
     <!-- 快捷标签 -->
-    <div class="hero-tags">
-      <el-tag
+    <div class="hero-tags" aria-label="快捷选校">
+      <button
         v-for="tag in quickTags"
-        :key="tag"
-        @click="handleTagClick(tag)"
+        :key="tag.uni?.id ?? tag.name"
+        :title="tag.name"
+        @click="handleTagClick(tag.name, tag.uni)"
         class="quick-tag"
-      >{{ tag }}</el-tag>
+      >{{ tag.name }}</button>
     </div>
   </div>
 </template>
@@ -213,7 +214,6 @@ import { useRouter } from 'vue-router'
 import { Search, ChatDotRound, Promotion, Loading } from '@element-plus/icons-vue'
 import api from '@/services/api'
 import { propertyService } from '@/services/property'
-import { formatPrice } from '@/data/currency'
 import { normalSearchQuery } from '@/utils/normalSearch'
 
 // ── 类型 ─────────────────────────────────
@@ -225,7 +225,7 @@ interface SuggestionCity {
   name: string
   country: string
   count: number
-  query: { district: string; country: string }
+  query: { city: string; country: string }
 }
 
 interface SuggestionUniversity {
@@ -273,18 +273,25 @@ function switchTab(tab: SearchTab) {
 // ── 输入 ─────────────────────────────────
 
 const query = ref('')
-const searchPlaceholder = '搜索城市、大学或区域...'
-const aiPlaceholder = '试试：NUS附近两居室 预算3000...'
+const searchPlaceholder = '输入学校、城市或区域'
+const aiPlaceholder = '例如 NUS 附近，月租 3000 新币以内'
 const aiLoading = ref(false)
 
 // ── 快捷标签 ─────────────────────────────
 
-const quickTags = ['新加坡国立大学', '伦敦大学学院', '帝国理工大学', '南洋理工大学']
+const quickTags = computed(() => {
+  const schools = popularUniversities.value.slice(0, 4)
+  return schools.length
+    ? schools.map(uni => ({ name: uni.name_cn || uni.abbreviation || uni.name, uni }))
+    : ['新加坡国立大学', '伦敦大学学院', '帝国理工大学', '南洋理工大学'].map(name => ({ name, uni: undefined }))
+})
 
-function handleTagClick(tag: string) {
+function handleTagClick(tag: string, uni?: PopularUniversity) {
   query.value = tag
   if (activeTab.value === 'ai') {
     handleAiSearch()
+  } else if (uni) {
+    selectPopularUniversity(uni)
   } else {
     handleSearchSubmit()
   }
@@ -310,21 +317,23 @@ async function handleSearchSubmit() {
   const q = query.value.trim()
   if (!q) return
   showSuggestions.value = false
+  if (debounceTimer) clearTimeout(debounceTimer)
 
   // ── 优先使用下拉栏已加载的匹配数据（已走 ILIKE + aliases 模糊匹配）──
-  const firstUni = matchingUniversities.value[0]
+  const useCached = matchesFor === q
+  const firstUni = useCached && matchingUniversities.value[0]
   if (firstUni) {
     const name = firstUni.name_cn || firstUni.name
     // 大学匹配 → 用大学名搜（不用原始输入，避免"UCL"搜不到公寓名）
     searchGo({ uni_id: String(firstUni.id), radius: '5', uni_name: name }, q)
     return
   }
-  const firstCity = matchingCities.value[0]
+  const firstCity = useCached && matchingCities.value[0]
   if (firstCity) {
-    searchGo({ city: firstCity.name, q }, q)
+    searchGo({ city: firstCity.name, country: firstCity.country, q }, q)
     return
   }
-  const firstProp = matchingProperties.value[0]
+  const firstProp = useCached && matchingProperties.value[0]
   if (firstProp) {
     router.push({ name: 'building-detail', params: { id: firstProp.id } })
     return
@@ -333,6 +342,7 @@ async function handleSearchSubmit() {
   // ── 下拉栏未加载（快速输入未等 debounce）→ 实时查一次 ──
   try {
     const resp = await api.get('/search/suggestions', { params: { q, limit: 3 } })
+    if (query.value.trim() !== q || activeTab.value !== 'search') return
     const data = resp.data
 
     const uni = (data.matching_universities || [])[0]
@@ -343,7 +353,7 @@ async function handleSearchSubmit() {
     }
     const city = (data.matching_cities || [])[0]
     if (city) {
-      searchGo({ city: city.name, q }, q)
+      searchGo({ city: city.name, country: city.country, q }, q)
       return
     }
     const prop = (data.matching_properties || [])[0]
@@ -356,6 +366,7 @@ async function handleSearchSubmit() {
   // ── 兜底：外部地理编码 ──
   try {
     const geo = await propertyService.geocodeAddress(q)
+    if (query.value.trim() !== q || activeTab.value !== 'search') return
     if (geo.latitude && geo.longitude) {
       const sq: Record<string, string> = {
         q, lat: String(geo.latitude), lng: String(geo.longitude), radius: '5',
@@ -368,7 +379,7 @@ async function handleSearchSubmit() {
   } catch { /* 地理编码也失败 */ }
 
   // ── 最终兜底：纯文本搜索 ──
-  searchGo({ q }, q)
+  if (query.value.trim() === q && activeTab.value === 'search') searchGo({ q }, q)
 }
 
 // ── 建议下拉状态 ─────────────────────────
@@ -414,12 +425,17 @@ const filteredUniversities = computed(() => {
 
 // ── 建议数据获取 ─────────────────────────
 
-async function fetchSuggestions(q?: string) {
+let matchesFor = ''
+let requestId = 0
+async function fetchSuggestions(q = '') {
+  const id = ++requestId
   suggestionsLoading.value = true
   try {
     const params: Record<string, string | number> = { limit: 30 }
     if (q?.trim()) params.q = q.trim()
     const resp = await api.get('/search/suggestions', { params })
+    if (id !== requestId || query.value.trim() !== q.trim()) return
+    matchesFor = q.trim()
     const data = resp.data
 
     if (q?.trim()) {
@@ -434,18 +450,22 @@ async function fetchSuggestions(q?: string) {
       popularUniversities.value = data.popular_universities || []
     }
   } catch {
+    if (id !== requestId) return
+    matchesFor = ''
     matchingCities.value = []
     matchingUniversities.value = []
     matchingProperties.value = []
     popularCities.value = []
   } finally {
-    suggestionsLoading.value = false
+    if (id === requestId && q.trim() === query.value.trim()) suggestionsLoading.value = false
   }
 }
 
 // ── 输入处理（防抖 300ms）─────────────────
 
 function onSearchInput() {
+  showSuggestions.value = true
+  suggestionsLoading.value = true
   if (debounceTimer) clearTimeout(debounceTimer)
   debounceTimer = setTimeout(() => {
     fetchSuggestions(query.value)
@@ -483,14 +503,14 @@ function selectPopularCity(city: SuggestionCity) {
   showSuggestions.value = false
   const label = cityLabel(city)
   query.value = label
-  searchGo({ city: city.name }, label)
+  searchGo({ city: city.name, country: city.country }, label)
 }
 
 function selectMatchingCity(city: SuggestionCity) {
   showSuggestions.value = false
   const label = cityLabel(city)
   query.value = label
-  searchGo({ city: city.name }, label)
+  searchGo({ city: city.name, country: city.country }, label)
 }
 
 function selectPopularUniversity(uni: PopularUniversity | SuggestionUniversity) {
@@ -536,192 +556,31 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* ── 容器 ──────────────────────────────── */
-
-.home-search-box {
-  text-align: center;
-}
-
-/* ── 标语 ──────────────────────────────── */
-
-.hero-slogan {
-  font-size: 38px;
-  font-weight: 800;
-  background: linear-gradient(135deg, #e94560 0%, #6c5ce7 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-  margin: 0 0 20px 0;
-  line-height: 1.3;
-}
-
-/* ── Tab 按钮组 ────────────────────────── */
-
-.search-tabs {
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-  margin-bottom: 28px;
-}
-
+.home-search-box { position: relative; width: 56%; max-width: 620px; }
+.hero-slogan { margin: 0 0 30px; color: var(--text-primary); font-size: clamp(32px, 3.65vw, 48px); line-height: 1.28; font-weight: 750; }
+.hero-slogan span { color: var(--primary); }
+.search-tabs { display: flex; gap: 24px; margin-bottom: 12px; }
 .tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 28px;
-  border-radius: 24px;
-  border: none;
-  font-size: 15px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.25s ease;
-  background: #f0f0f5;
-  color: #909399;
-  outline: none;
-  font-family: inherit;
+  font: inherit; cursor: pointer; padding: 6px 0 8px; font-size: 15px; font-weight: 500;
+  display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary);
+  background: none; border: none; border-bottom: 3px solid transparent;
 }
-
-.tab-btn:hover {
-  background: #e8e7f0;
-  color: #6c5ce7;
-}
-
-.tab-btn.active {
-  background: linear-gradient(135deg, #6c5ce7, #e94560);
-  color: #fff;
-  box-shadow: 0 4px 16px rgba(108, 92, 231, 0.35);
-}
-
-/* ── 搜索栏外层 ────────────────────────── */
-
-.search-bar-wrapper {
-  max-width: 640px;
-  margin: 0 auto;
-  position: relative;
-}
-
-/* ── 统一样式的 el-input ────────────────── */
-
+.tab-btn.active { color: var(--primary-dark); border-color: var(--primary); font-weight: 700; }
+.tab-btn:hover, .quick-tag:hover { color: var(--primary); }
+.search-bar-wrapper { position: relative; }
 .unified-input :deep(.el-input__wrapper) {
-  border-radius: 28px;
-  height: 56px;
-  padding: 4px 8px 4px 20px;
-  background: var(--bg-white, #fff);
-  border: 2px solid transparent;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.08);
-  transition: all 0.25s ease;
+  height: 64px; background: #fff; border-radius: 14px !important;
+  padding: 6px 8px 6px 19px; box-shadow: 0 8px 22px #16463712, 0 0 0 1px #143f3812;
 }
-
-.unified-input :deep(.el-input__wrapper:hover) {
-  border-color: #d0c8f0;
-}
-
-.unified-input :deep(.el-input__wrapper.is-focus) {
-  border-color: #6c5ce7;
-  box-shadow: 0 4px 28px rgba(108, 92, 231, 0.15);
-}
-
-.unified-input :deep(.el-input__inner) {
-  font-size: 16px;
-  color: var(--text-primary, #303133);
-}
-
-.unified-input :deep(.el-input__prefix) {
-  color: var(--text-muted, #909399);
-  font-size: 18px;
-}
-
-/* ── AI 模式：内置发送按钮 ──────────────── */
-
-.ai-input :deep(.el-input__suffix) {
-  display: flex;
-  align-items: center;
-  margin-right: 2px;
-}
-
-.send-btn {
-  width: 44px;
-  height: 44px;
-  border-radius: 50% !important;
-  padding: 0 !important;
-  min-width: 44px;
-  background: linear-gradient(135deg, #6c5ce7, #e94560) !important;
-  border: none !important;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s ease;
-}
-
-.send-btn:hover:not(:disabled) {
-  opacity: 0.88;
-  transform: scale(1.05);
-}
-
-.send-btn:disabled {
-  background: #dcdfe6 !important;
-  cursor: not-allowed;
-}
-
-/* ── 搜索模式：内置搜索按钮 ── */
-
-.unified-input :deep(.el-input__suffix) {
-  display: flex;
-  align-items: center;
-  margin-right: 2px;
-}
-
-.search-submit-btn {
-  height: 44px;
-  width: 44px;
-  border-radius: 50% !important;
-  padding: 0 !important;
-  background: linear-gradient(135deg, #6c5ce7, #e94560) !important;
-  border: none !important;
-  font-size: 15px;
-  font-weight: 600;
-  transition: all 0.2s ease;
-}
-
-.search-submit-btn:hover:not(:disabled) {
-  opacity: 0.88;
-}
-
-.search-submit-btn:disabled {
-  background: #dcdfe6 !important;
-  cursor: not-allowed;
-}
-
-/* ── 快捷标签 ───────────────────────────── */
-
-.hero-tags {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin-top: 24px;
-  flex-wrap: wrap;
-}
-
-.quick-tag {
-  cursor: pointer;
-  border-radius: 20px;
-  padding: 4px 18px;
-  font-size: 14px;
-  border: 1px solid #e0e0f0;
-  background: #fff;
-  color: #6c5ce7;
-  transition: all 0.2s;
-}
-
-.quick-tag:hover {
-  background: #6c5ce7;
-  color: #fff;
-  border-color: #6c5ce7;
-}
-
-/* ── 建议下拉面板 ───────────────────────── */
-
+.unified-input :deep(.el-input__wrapper.is-focus) { box-shadow: 0 0 0 2px var(--primary); }
+.unified-input :deep(.el-input__inner) { font-size: 16px; color: var(--text-primary); }
+.unified-input :deep(.el-input__inner::placeholder) { color: #68837b; }
+.unified-input :deep(.el-input__prefix) { color: var(--primary); font-size: 19px; }
+.search-submit-btn, .send-btn { height: 48px; padding: 0 24px; font-size: 16px; font-weight: 600; border-radius: 10px !important; }
+.search-submit-btn span { margin-left: 6px; }
+.hero-tags { display: flex; flex-wrap: wrap; gap: 0 17px; margin-top: 14px; }
+.quick-tag { max-width: calc(25% - 13px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: inherit; font-size: 13px; cursor: pointer; color: #395f54; border: none; background: none; padding: 7px 0; }
+.quick-tag:hover { text-decoration: underline; }
 .suggestions-panel {
   position: absolute;
   top: calc(100% + 10px);
@@ -869,47 +728,32 @@ onUnmounted(() => {
 
 /* ── 响应式 ── */
 
+.section-title { margin: 0; }
+.section-title::before { display: none; }
+.suggestion-card { min-width: 0; min-height: 40px; }
+.suggestion-card .card-sub { max-width: 42%; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1050px) {
+  .home-search-box { width: 60%; }
+  .hero-tags { gap: 0 12px; }
+  .quick-tag { font-size: 12px; max-width: calc(25% - 9px); }
+}
 @media (max-width: 768px) {
-  .hero-slogan {
-    font-size: 26px;
-    margin-bottom: 16px;
-  }
-
-  .tab-btn {
-    padding: 8px 18px;
-    font-size: 14px;
-  }
-
-  .search-tabs {
-    margin-bottom: 20px;
-  }
-
-  .unified-input :deep(.el-input__wrapper) {
-    height: 50px;
-    padding-left: 14px;
-  }
-
-  .unified-input :deep(.el-input__inner) {
-    font-size: 15px;
-  }
-
-  .suggestions-panel {
-    max-height: 360px;
-    padding: 12px 14px;
-  }
-
-  .suggestion-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-
-  .suggestion-grid.school-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .send-btn {
-    width: 38px;
-    height: 38px;
-    min-width: 38px;
-  }
+  .home-search-box { width: 100%; max-width: none; }
+  .hero-slogan { font-size: 29px; margin-bottom: 20px; }
+  .hero-slogan span { display: block; }
+  .search-tabs { margin-bottom: 8px; }
+  .tab-btn { font-size: 14px; }
+  .unified-input :deep(.el-input__wrapper) { height: 52px; padding: 4px 6px 4px 12px; }
+  .unified-input :deep(.el-input__inner) { font-size: 15px; }
+  .search-submit-btn, .send-btn { padding-inline: 14px; height: 40px; font-size: 14px; }
+  .hero-tags { margin-top: 9px; }
+  .suggestions-panel { max-height: min(360px, 48dvh); padding: 12px 14px; }
+  .suggestion-grid, .suggestion-grid.school-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  .hero-slogan { font-size: 25px; }
+  .hero-tags { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .quick-tag { max-width: 100%; text-align: left; padding: 6px 0; }
+  .search-submit-btn span { display: none; }
 }
 </style>

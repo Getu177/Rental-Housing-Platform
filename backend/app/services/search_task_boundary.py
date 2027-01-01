@@ -28,6 +28,7 @@ NEW_TASK_RESET_FIELDS: tuple[str, ...] = (
     "institution",
     "institute_id",
     "currency",
+    "rent_period",
     "price_min",
     "price_max",
     "commute_mode",
@@ -396,6 +397,16 @@ def _institution_catalogue() -> dict[str, tuple[str, ...]]:
     }
 
 
+def is_school_only_message(message: str) -> bool:
+    """单独输入学校名称时无需让语言模型补充房型、区域等偏好。"""
+    name = re.sub(r"(?:附近|周围|周边)?[？?。！!]*$", "", message.strip()).strip().casefold()
+    return any(
+        alias.casefold() == name
+        for aliases in _institution_catalogue().values()
+        for alias in aliases
+    )
+
+
 def _city_catalogue() -> dict[str, tuple[str, ...]]:
     return {
         name: tuple(info["aliases"])
@@ -433,7 +444,8 @@ def _normalize_institution(value: Any) -> Any:
     return _normalize_catalogue_value(value, _institution_catalogue())
 
 
-def _extract_message_anchors(message: str) -> dict[str, Any]:
+def extract_message_anchors(message: str) -> dict[str, Any]:
+    """在任务边界判断和条件提取中共享学校、城市、国家的中英文别名。"""
     anchors: dict[str, Any] = {}
     institution_hit = _find_last_alias_hit(message, _institution_catalogue())
     city_hit = _find_last_alias_hit(message, _city_catalogue())
@@ -467,7 +479,7 @@ def _extract_turn_anchors(
     turn_filters: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     """提取本轮显式锚点；结构化 turn_filters 拥有最高优先级。"""
-    anchors = _extract_message_anchors(message)
+    anchors = extract_message_anchors(message)
     supplied = turn_filters or {}
 
     if supplied.get("institution") not in (None, ""):
@@ -559,7 +571,7 @@ def _reset_fields_for_conflicts(conflicts: set[str]) -> list[str]:
     fields: set[str] = {"_candidate_ids", "_compare_ids", "_cleared_filters"}
     if "city" in conflicts:
         fields.update({
-            "city", "district", "institution", "institute_id", "currency",
+            "city", "district", "institution", "institute_id", "currency", "rent_period",
             "price_min", "price_max", "commute_mode", "commute_minutes",
         })
     if "district" in conflicts:
@@ -574,12 +586,27 @@ def _reset_fields_for_conflicts(conflicts: set[str]) -> list[str]:
     return [field for field in NEW_TASK_RESET_FIELDS if field in fields]
 
 
+def asks_to_switch_school(message: str) -> bool:
+    """明确要求更换学校，区别于“这所学校附近”的原地点追问。"""
+    return bool(re.search(
+        r"(?<!不)(?<!别)(?:换|改)(?:到|成|个|一个|所|一所|另一所|一个新的|不同的)?(?:学校|大学|校区)"
+        r"|(?:另一所|别的|其他)(?:学校|大学|校区)|(?:change|switch) (?:the )?(?:school|campus)",
+        message, re.I,
+    ))
+
+
 def _clarification_for_vague_reference(
     message: str,
     current: Mapping[str, Any],
     turn: Mapping[str, Any],
 ) -> tuple[str, str] | None:
     """仅在指代确实没有可用锚点时追问。"""
+    if not turn.get("institution") and asks_to_switch_school(message):
+        return ("更换学校时未提供新目的地", "想换到哪所学校？请告诉我学校名称或缩写，有指定校区也可以一起说。")
+    if not (turn.get("institution") or current.get("institution")) and re.search(
+        r"(?:走路|步行|骑行|骑车|通勤|地铁|公交|开车|公共交通).{0,7}(?:\d+\s*(?:分钟|min)|半小时)", message, re.I,
+    ):
+        return ("通勤缺少目的地", "你想通勤到哪所学校或校区？告诉我名称后，我再按通勤时间筛选。")
     if _VAGUE_SCHOOL_PATTERN.search(message):
         if not (turn.get("institution") or current.get("institution")):
             return (

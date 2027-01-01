@@ -5,15 +5,17 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock
 
-from app.models.property import PropertyStatus
+from app.models.institute import InstituteStatus
+from app.models.unit_type import UnitTypeStatus
 from app.services.booking_availability_service import BookingAvailabilityService
 
 
 def make_property(**overrides):
     return SimpleNamespace(
         id=10,
-        country=overrides.get("country", "CN"),
-        status=overrides.get("status", PropertyStatus.available),
+        institute=SimpleNamespace(country=overrides.get("country", "CN"), status=InstituteStatus.active),
+        has_vacancy=True, available_count=1, deleted_at=None,
+        status=overrides.get("status", UnitTypeStatus.available),
         available_from=overrides.get("available_from"),
         available_until=overrides.get("available_until"),
     )

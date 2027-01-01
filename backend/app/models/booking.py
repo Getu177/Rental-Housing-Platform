@@ -1,8 +1,9 @@
 """预约模型 — 核心订单枢纽"""
 import enum
+from decimal import Decimal
 from datetime import datetime, date
 
-from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Integer, JSON, String, Text as SAText
+from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Integer, JSON, Numeric, String, Text as SAText
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -61,7 +62,7 @@ class Booking(TimestampMixin, Base):
     # ── 金额 ──
     deposit_amount: Mapped[int | None] = mapped_column(Integer, nullable=True)
     service_fee:    Mapped[int | None] = mapped_column(Integer, nullable=True)
-    total_rent:     Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_rent:     Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
 
     # ── 状态 ──
     status: Mapped[BookingStatus] = mapped_column(

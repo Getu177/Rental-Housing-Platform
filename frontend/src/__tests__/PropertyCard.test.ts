@@ -59,6 +59,36 @@ describe("PropertyCard", () => {
     expect(wrapper.find(".card-price").text()).toContain("5,200")
   })
 
+  it('周租公寓保留原价、周期、可入住日与咨询状态，详情指向同一户型', async () => {
+    const wrapper = createWrapper({
+      id: 7, min_rent: 250, rent_period: 'weekly', currency: 'GBP',
+      representative_unit_type_id: 42, available_from: '2027-08-30', can_book: false,
+    }, { entity: 'building' })
+    expect(wrapper.find('.card-price').text()).toContain('250')
+    expect(wrapper.find('.price-unit').text()).toContain('/周')
+    expect(wrapper.text()).toContain('2027-08-30')
+    expect(wrapper.text()).toContain('需咨询预订')
+    await wrapper.find('.detail-link').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({
+      name: 'building-detail', params: { id: '7' }, query: { unit_type_id: '42' },
+    })
+  })
+
+  it('公寓缺少报价或周期时不会默认成零元或月租', () => {
+    const blank = createWrapper({ min_rent: null }, { entity: 'building' })
+    expect(blank.find('.card-price').text()).toBe('租金待确认')
+    expect(blank.find('.price-unit').exists()).toBe(false)
+    const noPeriod = createWrapper({ min_rent: 800, currency: 'GBP' }, { entity: 'building' })
+    expect(noPeriod.find('.price-unit').text()).toBe('周期待确认')
+  })
+
+  it('缺少路线来源的通勤时间标明为估算', () => {
+    const wrapper = createWrapper({}, {
+      commute: { walk_min: 20, transit_min: 8, drive_min: 5, bike_min: 9, dist_km: 1.5 },
+    })
+    expect(wrapper.text()).toContain('通勤估算')
+  })
+
   it("renders district tag", () => {
     const wrapper = createWrapper()
     expect(wrapper.text()).toContain("工业园区")

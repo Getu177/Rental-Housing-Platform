@@ -9,12 +9,12 @@
             <p class="hd-addr">{{ building.address || '地址未设置' }}</p>
           </div>
           <div class="hd-right">
-            <div class="score-card safety">
+            <div v-if="building.safety_score != null" class="score-card safety">
               <span class="sc-label">安全</span>
               <span class="sc-num">{{ building.safety_score != null ? building.safety_score.toFixed(1) : '--' }}</span>
               <span class="sc-sub">/5</span>
             </div>
-            <el-button type="primary" size="large" class="hd-book-btn" @click="showContactDialog = true">预约看房</el-button>
+            <el-button type="primary" size="large" class="hd-book-btn" @click="contact()">咨询看房</el-button>
           </div>
         </div>
       </section>
@@ -36,9 +36,57 @@
         <el-empty description="暂无图片" :image-size="60" />
       </section>
 
+      <!-- ═══ 7. 户型卡片 ═══ -->
+      <section class="bd-units" v-if="building.unit_types?.length">
+        <h2 class="sec-title">户型与租金 · {{ building.unit_types.length }}</h2>
+        <p class="stay-note" v-if="stay.move_in_date || stay.lease_months">
+          你的计划　{{ [stay.move_in_date ? stay.move_in_date + ' 入住' : '', stay.lease_months ? '租 ' + stay.lease_months + ' 个月' : ''].filter(Boolean).join(' · ') }}
+          <span>实际空房和费用请向管理员确认</span>
+        </p>
+        <p v-if="selectedUnit && !orderedUnits.some(u => u.id === selectedUnit)" role="status">该户型已下架，可以查看其他户型。</p>
+        <div class="ut-card" :class="{ selected: ut.id === selectedUnit }" v-for="ut in orderedUnits" :key="ut.id">
+          <!-- 横线上方：图 + 信息 + 价格 -->
+          <div class="ut-above">
+            <div class="ut-img" @click="openUnitGallery(ut)">
+              <img v-if="ut.images?.[0]" :src="imgUrl(ut.images[0].filename)" alt="" />
+              <span v-else class="ut-img-empty">暂无图片</span>
+              <span v-if="ut.images?.length > 1" class="ut-img-num">{{ ut.images.length }}张</span>
+            </div>
+            <div class="ut-info">
+              <h3 class="ut-name">{{ ut.name }} <small v-if="ut.id === selectedUnit">你选择的户型</small></h3>
+              <div class="ut-attrs">
+                <span>{{ ut.bedrooms === 0 ? 'Studio' : ut.bedrooms + ' 室' }}</span>
+                <span>{{ ut.bathrooms }} 卫</span>
+                <span v-if="ut.hall_count">🛋 {{ ut.hall_count }}厅</span>
+                <span v-if="ut.area_sqm">{{ ut.area_sqm }} ㎡</span>
+                <span>{{ ut.min_stay_months ? ut.min_stay_months + ' 个月起租' : '租期待确认' }}</span>
+                <span>{{ ut.available_from ? ut.available_from + ' 起可住' : '入住日期待确认' }}</span>
+              </div>
+              <div v-if="ut.rental_requirements || ut.special_offer || ut.description" class="ut-details">
+                <p v-if="ut.rental_requirements"><b>📋 租房要求：</b>{{ ut.rental_requirements }}</p>
+                <p v-if="ut.special_offer"><b>🎁 专属优惠：</b>{{ ut.special_offer }}</p>
+                <p v-if="ut.description"><b>📝 户型描述：</b>{{ ut.description }}</p>
+              </div>
+            </div>
+            <div class="ut-price-col">
+              <div class="ut-rent">{{ ut.base_rent > 0 && ut.currency ? formatPrice(ut.base_rent, ut.currency) : '租金待确认' }}<em>{{ ut.rent_period === 'weekly' ? '/周' : ut.rent_period === 'monthly' ? '/月' : ' · 周期待确认' }}</em></div>
+              <div class="ut-deposit" v-if="ut.deposit_amount">押金 {{ formatPrice(ut.deposit_amount, ut.currency) }}</div>
+              <small v-if="ut.booking_notice" class="booking-notice">{{ ut.booking_notice }}</small>
+              <el-button v-if="ut.can_book && ut.is_rentable" class="ut-book" @click="handleBook(ut.id)">立即预订</el-button>
+              <el-button class="ut-inquire" :class="{ 'ut-book': !ut.can_book }" @click="contact(ut)">{{ ut.is_rentable ? '咨询租金' : '咨询房态' }}</el-button>
+            </div>
+          </div>
+          <!-- 横线下方：标签 4个一排 -->
+          <div class="ut-divider" v-if="ut.amenities?.length"></div>
+          <div class="ut-below" v-if="ut.amenities?.length">
+            <span v-for="a in ut.amenities" :key="a" class="ut-tag">✅ {{ a }}</span>
+          </div>
+        </div>
+      </section>
+
       <!-- ═══ 3. 基础信息 ═══ -->
       <section class="bd-info">
-        <h2 class="sec-title">📋 公寓信息</h2>
+        <h2 class="sec-title">公寓信息</h2>
         <div class="info-grid">
           <div class="info-item" v-if="building.building_type"><span class="info-label">建筑类型</span><span class="info-val">{{ building.building_type === 'apartment' ? '公寓' : building.building_type === 'dormitory' ? '宿舍' : building.building_type === 'high-rise' ? '高层' : building.building_type === 'low-rise' ? '低层' : building.building_type }}</span></div>
           <div class="info-item" v-if="building.total_floors"><span class="info-label">总楼层</span><span class="info-val">{{ building.total_floors }} 层</span></div>
@@ -91,57 +139,11 @@
         </div>
       </section>
 
-      <!-- ═══ 7. 户型卡片 ═══ -->
-      <section class="bd-units" v-if="building.unit_types?.length">
-        <h2 class="sec-title">🏠 可选户型 ({{ building.unit_types.length }})</h2>
-        <div class="ut-card" v-for="ut in building.unit_types" :key="ut.id">
-          <!-- 横线上方：图 + 信息 + 价格 -->
-          <div class="ut-above">
-            <div class="ut-img" @click="openUnitGallery(ut)">
-              <img v-if="ut.images?.[0]" :src="imgUrl(ut.images[0].filename)" alt="" />
-              <span v-else class="ut-img-empty">暂无图片</span>
-              <span v-if="ut.images?.length > 1" class="ut-img-num">{{ ut.images.length }}张</span>
-            </div>
-            <div class="ut-info">
-              <h3 class="ut-name">{{ ut.name }}</h3>
-              <div class="ut-attrs">
-                <span>🛏 {{ ut.bedrooms }}室</span>
-                <span>🚿 {{ ut.bathrooms }}卫</span>
-                <span v-if="ut.hall_count">🛋 {{ ut.hall_count }}厅</span>
-                <span v-if="ut.area_sqm">📐 {{ ut.area_sqm }}㎡</span>
-                <span>📅 最短{{ ut.min_stay_months || 3 }}个月</span>
-              </div>
-              <div v-if="ut.rental_requirements || ut.special_offer || ut.description" class="ut-details">
-                <p v-if="ut.rental_requirements"><b>📋 租房要求：</b>{{ ut.rental_requirements }}</p>
-                <p v-if="ut.special_offer"><b>🎁 专属优惠：</b>{{ ut.special_offer }}</p>
-                <p v-if="ut.description"><b>📝 户型描述：</b>{{ ut.description }}</p>
-              </div>
-            </div>
-            <div class="ut-price-col">
-              <div class="ut-rent">{{ formatPrice(ut.base_rent, ut.currency) }}<em>{{ ut.rent_period === 'weekly' ? '/周' : '/月' }}</em></div>
-              <div class="ut-deposit" v-if="ut.deposit_amount">押金 {{ formatPrice(ut.deposit_amount, ut.currency) }}</div>
-              <el-button class="ut-book" @click="handleBook(ut.id)">立即预定</el-button>
-            </div>
-          </div>
-          <!-- 横线下方：标签 4个一排 -->
-          <div class="ut-divider" v-if="ut.amenities?.length"></div>
-          <div class="ut-below" v-if="ut.amenities?.length">
-            <span v-for="a in ut.amenities" :key="a" class="ut-tag">✅ {{ a }}</span>
-          </div>
-        </div>
-      </section>
     </template>
 
-    <!-- 预约看房弹窗 -->
-    <el-dialog v-model="showContactDialog" title="预约看房申请" width="480px" :close-on-click-modal="false">
-      <el-form :model="visitForm" :rules="visitRules" ref="visitFormRef" label-width="80px">
-        <el-form-item label="手机号码" prop="guestPhone">
-          <el-input v-model="visitForm.guestPhone" placeholder="请输入您的手机号码" maxlength="32" />
-        </el-form-item>
-        <el-form-item label="看房留言">
-          <el-input v-model="visitForm.guestMessage" type="textarea" :rows="3" placeholder="选填：期望看房时间、特殊需求等" maxlength="500" show-word-limit />
-        </el-form-item>
-      </el-form>
+    <StudentVisitDialog v-if="building" v-model="showContactDialog"
+      :apartment-id="building.id" :building-name="building.name" :unit="contactUnit"
+      :move-in-date="stay.move_in_date" :lease-months="stay.lease_months">
       <div v-if="visitContacts.length" style="margin-top:16px;padding-top:16px;border-top:1px solid #eee">
         <div style="font-size:14px;font-weight:600;color:#303133;margin-bottom:10px">📋 公寓管家微信</div>
         <div class="ct-list">
@@ -163,21 +165,19 @@
           </div>
         </div>
       </div>
-      <template #footer>
-        <el-button @click="showContactDialog = false">取消</el-button>
-        <el-button type="primary" :loading="visitSubmitting" @click="submitVisit">发送</el-button>
-      </template>
-    </el-dialog>
+    </StudentVisitDialog>
 
     <el-empty v-if="error && !loading" :description="error" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import api, { toUserFriendly } from '@/services/api'
+import api from '@/services/api'
+import StudentVisitDialog from '@/components/StudentVisitDialog.vue'
+import { stayQuery } from '@/utils/stayQuery'
 import { formatPrice } from '@/data/currency'
 import PropertyMapCard from '@/components/PropertyMapCard.vue'
 
@@ -185,29 +185,15 @@ const route = useRoute(); const router = useRouter()
 const loading = ref(true); const error = ref('')
 const building = ref<any>(null); const showContactDialog = ref(false)
 const descExpanded = ref(false)
-// 预约看房表单
-const visitFormRef = ref()
-const visitSubmitting = ref(false)
-const visitForm = ref({ guestPhone: '', guestMessage: '' })
-const visitRules = { guestPhone: [{ required: true, message: '请输入手机号码', trigger: 'blur' }, { pattern: /^1[3-9]\d{9}$/, message: '请输入正确的手机号', trigger: 'blur' }] }
-
-async function submitVisit() {
-  if (!visitFormRef.value) return
-  const valid = await visitFormRef.value.validate().catch(() => false)
-  if (!valid) return
-  visitSubmitting.value = true
-  try {
-    await api.post('/apartment/submitVisitApply', {
-      apartmentId: building.value.id,
-      guestPhone: visitForm.value.guestPhone.trim(),
-      guestMessage: visitForm.value.guestMessage.trim(),
-    })
-    ElMessage.success('预约信息已发送给公寓管理员')
-    showContactDialog.value = false
-    visitForm.value = { guestPhone: '', guestMessage: '' }
-  } catch (e: any) {
-    ElMessage.error(toUserFriendly(e))
-  } finally { visitSubmitting.value = false }
+const contactUnit = ref<{ id: number; name: string }>()
+const stay = computed(() => stayQuery(route.query.move_in_date, route.query.lease_months))
+const selectedUnit = computed(() => Number(route.query.unit_type_id))
+const orderedUnits = computed(() => [...(building.value?.unit_types ?? [])].sort(
+  (a, b) => Number(b.id === selectedUnit.value) - Number(a.id === selectedUnit.value),
+))
+function contact(unit?: { id: number; name: string }) {
+  contactUnit.value = unit ?? orderedUnits.value.find((item) => item.id === selectedUnit.value)
+  showContactDialog.value = true
 }
 
 type VisitContact = {
@@ -304,7 +290,7 @@ function handleBook(id: number) {
   // 两层结构：直接用 unit_type_id 预订
   const ut = building.value?.unit_types?.find((u: any) => u.id === id)
   if (!ut) return ElMessage.warning('户型不存在')
-  if (!ut.has_vacancy && ut.available_count <= 0) return ElMessage.warning('该户型暂无空房')
+  if (!ut.can_book || !ut.is_rentable) return contact(ut)
   router.push({ name: 'booking-move-in-date', params: { propertyId: String(id) } })
 }
 
@@ -322,11 +308,26 @@ function openLightbox(index: number) {
   cl.onclick=(e)=>{e.stopPropagation();o.remove()}; o.appendChild(cl); o.onclick=()=>o.remove(); document.body.appendChild(o)
 }
 
-onMounted(async () => {
-  try { const r = await api.get(`/buildings/${route.params.id}/tenant-detail`); building.value = r.data }
-  catch (e: any) { error.value = e?.response?.status === 404 ? '公寓不存在' : '加载失败' }
-  finally { loading.value = false }
-})
+// 顶栏直接切换公寓时，清空旧页面，避免将咨询发给上一个公寓。
+watch(() => route.params.id, async (id, _oldId, invalidate) => {
+  let current = true
+  invalidate(() => { current = false })
+  showContactDialog.value = false
+  contactUnit.value = undefined
+  building.value = null
+  loading.value = true
+  error.value = ''
+  descExpanded.value = false
+  slideIdx.value = 0
+  try {
+    const r = await api.get('/buildings/' + id + '/tenant-detail')
+    if (current) building.value = r.data
+  } catch (e: any) {
+    if (current) error.value = e?.response?.status === 404 ? '公寓不存在' : '加载失败'
+  } finally {
+    if (current) loading.value = false
+  }
+}, { immediate: true })
 </script>
 
 <style scoped>
@@ -431,4 +432,33 @@ onMounted(async () => {
 .ct-list { display: flex; flex-direction: column; gap: 12px }
 .ct-item { padding: 14px; background: linear-gradient(135deg,#f8f9fb,#f0f4ff); border-radius: 10px; border: 1px solid #eef; font-size: 14px; color: #555 }
 .ct-name { font-size: 16px; font-weight: 700; color: #1a1a2e; margin-bottom: 6px; display: flex; align-items: center; gap: 8px }
+.bd-page { background:transparent; color:#143f38 }
+.sec-title,.hd-title,.ut-name { color:#143f38; overflow-wrap:anywhere }
+.sec-title::before,.gal-dots span.active { background:#087768 }
+.hd-book-btn,.ut-book { height:46px; border-radius:12px; background:#087768; color:white; letter-spacing:0 }
+.hd-book-btn:hover,.ut-book:hover { background:#143f38; box-shadow:none }
+.ut-rent { color:#087768 }
+.ut-card.selected { outline:2px solid #69ad9b; outline-offset:-2px }
+.ut-name small { color:#086350; background:#e3f5ed; font-size:12px; padding:4px 8px; border-radius:6px }
+.booking-notice { max-width:220px; font-size:13px; line-height:1.6; color:#5c726a }
+.ut-attrs,.hd-addr { color:#59716a }
+@media (max-width: 900px) {
+  .bd-page { padding:0 0 46px }
+  .hd-split,.ut-above { flex-direction:column; align-items:stretch; gap:12px }
+  .hd-right { min-width:0; justify-content:flex-start; padding-right:0; margin:0 }
+  .hd-title { font-size:25px }
+  .hd-book-btn { flex:1 }
+  .bd-header { padding:10px 0 16px }
+  .bd-info,.bd-amenity,.bd-units,.bd-special,.ut-card { padding:14px }
+  .ut-price-col { align-items:stretch; text-align:left; width:100% }
+  .booking-notice { max-width:none }
+  .ut-img { width:100%; height:185px }
+  .info-grid,.am-grid,.ut-below { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+  .gal-main { margin:0; aspect-ratio:1.6 }
+  .gal-arrow { position:absolute; width:32px; height:46px }
+  .gal-next { right:0 }
+}
+.stay-note { margin:0 0 16px; padding:12px 14px; color:#145d52; background:#edf7f2; border-radius:10px; font-size:14px; line-height:1.65 }
+.stay-note span { display:block; color:#546e64; font-size:12px }
+.ut-inquire { margin-left:0 }
 </style>

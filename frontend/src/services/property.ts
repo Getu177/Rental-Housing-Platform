@@ -150,6 +150,10 @@ export const propertyService = {
 
   search(params: PropertySearchParams): Promise<PropertySearchResult[]> {
     const sp: Record<string,any> = {}
+    if (params.currency) sp.currency = params.currency
+    if (params.rent_period) sp.rent_period = params.rent_period
+    if (params.move_in_date) sp.move_in_date = params.move_in_date
+    if (params.lease_months) sp.lease_months = params.lease_months
     if (params.q) sp.q = params.q
     if (params.district) sp.district = params.district
     if (params.country) sp.country = params.country

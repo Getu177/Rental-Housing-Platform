@@ -4,6 +4,7 @@ import type { AgentFilterField, AgentFilters } from '@/types/agent'
 export const AGENT_FILTER_FIELDS = [
   'country',
   'currency',
+  'rent_period',
   'city',
   'district',
   'institute_id',

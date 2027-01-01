@@ -1,0 +1,63 @@
+<!-- 校园插画，右侧钟楼与学生公寓 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 360">
+  <defs>
+    <g id="tree">
+      <path fill="currentColor" d="M0 3C-29 3-27-39-17-70-11-90-4-95 2-95c12 0 21 35 22 63Q25 4 0 3Z"/>
+      <path d="M0 17v-83M0-33l12-16M0-17l-13-15" fill="none" stroke="#14493e" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <g id="window">
+      <path d="M0 31V8a7 7 0 0 1 14 0v23Z" fill="#204f46"/>
+      <path d="M7 2v29M0 11h14" stroke="#abcabe" stroke-width="1.5"/>
+      <path d="M-2 32h18" stroke="#e2aa79" stroke-width="3"/>
+    </g>
+    <g id="row">
+      <use href="#window"/><use href="#window" x="30"/><use href="#window" x="60"/><use href="#window" x="90"/>
+    </g>
+    <g id="wing">
+      <path fill="#588b7c" d="M-10 0h154l-21-39H9Z"/>
+      <path fill="#fff3d5" d="M0 0h137v110H0Z"/>
+      <path stroke="#d78b64" stroke-width="6" d="M-5 2h143M0 54h136"/>
+      <use href="#row" x="16" y="13"/><use href="#row" x="16" y="65"/>
+    </g>
+    <g id="bird"><path d="M0 0q9 0 14 7 3-8 12-10" fill="none" stroke="#36685c" stroke-width="2.2" stroke-linecap="round"/></g>
+  </defs>
+
+  <circle cx="430" cy="138" r="104" fill="#ffda86"/>
+  <g fill="#fffef5">
+    <path d="M218 139q4-18 27-18 16-45 56-17 16-2 21 13 24 2 25 22Z"/>
+    <path d="M476 94q7-15 23-14 26-37 49 0 23-1 26 14Z"/>
+  </g>
+  <use href="#bird" x="276" y="60"/>
+  <use href="#bird" transform="translate(317 48) scale(.66)"/>
+  <use href="#bird" transform="translate(516 44) scale(.75)"/>
+  <path d="M99 290Q160 163 238 192L238 160H274V184H299V136H323V195H474V178H499V152H532V189H562V128H602V355H99Z" fill="#bedfd0"/>
+  <path d="M58 319Q85 269 144 261C179 175 225 199 232 233L557 213Q573 169 600 172V360H58Z" fill="#8ac6ac"/>
+  <use href="#wing" x="212" y="207"/>
+  <use href="#wing" x="438" y="207"/>
+  <path fill="#eab07c" d="M332 154h108v165H332Z"/>
+  <path fill="#fff5dc" d="M349 96h75v111h-75Z"/>
+  <path fill="#d48d61" d="M349 96h11v110h-11ZM413 96h11v110h-11Z"/>
+  <path d="M386 51V14" stroke="#194d42" stroke-width="3"/>
+  <path d="M388 16q14 6 31 0v15q-15 7-31 0Z" fill="#ef8b5e"/>
+  <path d="M338 101Q366 84 386 39q18 44 50 62Z" fill="#144d42"/>
+  <path d="m338 101 98 0M342 158h89" stroke="#437a69" stroke-width="6"/>
+  <circle cx="386" cy="130" r="19" fill="#fff" stroke="#24594b" stroke-width="4"/>
+  <path d="M386 117v13l10 5" stroke="#24594b" stroke-width="3" stroke-linecap="round" fill="none"/>
+  <path fill="#185446" d="M306 214l80-50 81 50Z"/>
+  <path fill="#ffedc5" d="M320 218l66-41 66 41Z"/>
+  <path fill="#e2ae78" d="M342 211l44-26 45 26Z"/>
+  <path fill="#194e45" d="M353 319v-55a33 33 0 0 1 66 0v55Z"/>
+  <path stroke="#eab07c" stroke-width="2" d="M387 258v62m-29-58h57"/>
+  <path stroke="#ffedc5" stroke-width="12" d="M323 218v96m25-96v96m76-96v96m25-96v96"/>
+  <path stroke="#fff4d9" stroke-width="8" d="M308 218h156M305 311h163"/>
+  <path d="M302 317h168" stroke="#e6be8a" stroke-width="6"/>
+  <use href="#tree" transform="translate(216 288) scale(1.28)" color="#318576"/>
+  <use href="#tree" transform="translate(180 296) scale(.94)" color="#69a08a"/>
+  <use href="#tree" transform="translate(570 285) scale(1.46)" color="#438f74"/>
+  <use href="#tree" transform="translate(536 302) scale(.92)" color="#1b685b"/>
+  <path fill="#51967c" d="M-2 360Q117 299 304 319h163q89-15 133-9v50Z"/>
+  <path fill="#ffe4b8" d="M352 319h76c-3 15-67 12-36 41H263c12-26 107-29 89-41Z"/>
+  <path fill="#1e6757" d="M58 360q27-40 86-32 6-42 65-20 32-51 62-4 36-4 44 18-70 11-95 38ZM420 360q11-26 56-26c-2-30 36-46 66-23q24-53 58-37v86Z"/>
+  <path fill="#143f38" d="M95 360q14-22 63-18 14-24 72 3l-11 15ZM471 360q24-25 70-22 15-33 59-29v51Z"/>
+  <g fill="#ffdb8c"><circle cx="216" cy="321" r="3"/><circle cx="233" cy="313" r="4"/><circle cx="248" cy="324" r="3"/><circle cx="519" cy="327" r="3"/><circle cx="505" cy="319" r="4"/></g>
+</svg>

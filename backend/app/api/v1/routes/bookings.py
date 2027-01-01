@@ -1,4 +1,6 @@
+"""处理租客预约、草稿与预订确认。"""
 from datetime import date
+from decimal import Decimal
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -19,7 +21,7 @@ from app.models.booking_flow_draft import BookingFlowDraft
 from app.models.tenant import Tenant
 from app.schemas.booking_flow_draft import BookingFlowDraftRead, BookingFlowDraftUpdate
 from app.services.booking_availability_service import BookingAvailabilityService
-from app.services.lease_pricing_service import LeasePricingService
+from app.services.lease_pricing_service import LeasePricingService, pricing_notice
 from app.services.policy_service import POLICIES
 from app.services.booking_service import BookingService
 from app.services.property_service import PropertyService
@@ -173,6 +175,8 @@ async def save_booking_flow_draft(
     property_obj = await PropertyService(session).get(unit_type_id)
     if not property_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Property not found")
+    if notice := pricing_notice(property_obj):
+        raise HTTPException(status_code=422, detail=notice)
     draft = await session.scalar(select(BookingFlowDraft).where(
         BookingFlowDraft.user_id == current_user.id,
         BookingFlowDraft.unit_type_id == unit_type_id,
@@ -202,7 +206,7 @@ async def save_booking_flow_draft(
         if not draft.lease_months:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Lease term step is incomplete")
         # 租期 >= 最短要求即可（含自定义月数）
-        min_stay = int(getattr(getattr(property_obj, 'unit_type', None), 'min_stay_months', 3) or 3)
+        min_stay = int(property_obj.min_stay_months or 3)
         if draft.lease_months < max(1, min_stay):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Lease term must be at least {max(1, min_stay)} month(s)")
     if draft.current_step in {"emergency_contact", "review"} and not _serialize_personal_info(tenant):
@@ -275,7 +279,9 @@ async def confirm_booking_with_policies(
     unit_type = await availability_service.get_unit_type(unit_type_id)
     if not unit_type:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="UnitType not found")
-    valid, reason, _ = await availability_service.validate(unit_type, confirmation.move_in_date)
+    if notice := pricing_notice(unit_type):
+        raise HTTPException(status_code=422, detail=notice)
+    valid, reason, _ = await availability_service.validate(unit_type, confirmation.move_in_date.isoformat())
     if not valid:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
 
@@ -284,14 +290,18 @@ async def confirm_booking_with_policies(
     if confirmation.lease_months < max(1, min_stay):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Lease term must be at least {max(1, min_stay)} month(s)")
 
-    # 生成价格快照
-    pricing = await LeasePricingService.calculate(unit_type, confirmation.move_in_date)
-    base = pricing.options[0]
-    mon_minor = base.prices.monthly_rent.local.minor_units
-    mon_exp = base.prices.monthly_rent.local.minor_unit_exponent
-    monthly = mon_minor // (10 ** mon_exp)
-    booking_deposit = base.prices.booking_deposit.cny.minor_units // (10 ** base.prices.booking_deposit.cny.minor_unit_exponent)
+    # 订单金额与用户实际选择的租期快照一致，保留到分。
     m = confirmation.lease_months
+    try:
+        pricing = await LeasePricingService.calculate(unit_type, confirmation.move_in_date, lease_months=m)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    selected = next(option for option in pricing.options if option.months == m)
+    total_rent = Decimal(selected.prices.rent_total.local.decimal)
+    deposit = Decimal(selected.prices.booking_deposit.cny.decimal)
+    if deposit != deposit.to_integral_value():
+        raise HTTPException(status_code=422, detail="平台预订金配置需核对，请联系顾问。")
+    booking_deposit = int(deposit)
 
     try:
         booking = Booking(
@@ -307,7 +317,7 @@ async def confirm_booking_with_policies(
             service_fee=0,
             deposit_status="unpaid",
             lease_months=m,
-            total_rent=monthly * m,
+            total_rent=total_rent,
             application_data={
                 "pricing_snapshot": pricing.model_dump(mode="json"),
                 "personal_info": personal_info,
@@ -368,6 +378,8 @@ async def create_booking(
     if not unit_type:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="UnitType not found")
 
+    if notice := pricing_notice(unit_type):
+        raise HTTPException(status_code=422, detail=notice)
     booking_service = BookingService(session)
     try:
         booking = await booking_service.create_booking(

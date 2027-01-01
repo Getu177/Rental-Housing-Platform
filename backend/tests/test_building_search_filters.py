@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -11,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.institute import Institute, InstituteStatus
 from app.models.booking import Booking, BookingStatus
-from app.models.unit_type import PropertyType, UnitType, UnitTypeStatus
+from app.models.unit_type import PropertyType, RentPeriod, UnitType, UnitTypeImage, UnitTypeStatus
 
 
 async def _register_creator(client: AsyncClient) -> int:
@@ -427,3 +428,132 @@ async def test_price_sort_is_applied_before_database_limit(
 
     assert response.status_code == 200, response.text
     assert [item["id"] for item in response.json()] == [affordable_id]
+
+
+@pytest.mark.asyncio
+async def test_filtered_price_and_stay_match_before_paging(client, session_maker):
+    """同一户型需同时满足币种、周期、预算、入住和最短租期。"""
+    creator = await _register_creator(client)
+    day = date(2030, 9, 1)
+    async with session_maker() as session:
+        first = await _add_institute(session, creator, name="Mixed")
+        second = await _add_institute(session, creator, name="Other")
+        for i, overrides in enumerate([
+            {"property_type": "shared"}, {"currency": "USD"}, {"rent_period": RentPeriod.weekly},
+            {"available_from": None}, {"available_from": date(2030, 9, 2)},
+            {"min_stay_months": 7}, {"base_rent": Decimal("1750.49")},
+            {"base_rent": Decimal("1900.01")},
+        ]):
+            unit = await _add_unit_type(session, first, name=f"Excluded {i}", price=1760, property_type="studio")
+            unit.currency, unit.available_from = "GBP", day
+            for key, value in overrides.items():
+                setattr(unit, key, value)
+        match = await _add_unit_type(session, first, name="Right", price=1900, property_type="studio")
+        match.currency, match.available_from, match.min_stay_months = "GBP", day, 6
+        other = await _add_unit_type(session, second, name="Lower", price=1800, property_type="studio")
+        other.currency, other.available_from = "GBP", day
+        other.base_rent = Decimal("1800.25")
+        await session.commit()
+
+    params = {
+        "price_min": "1750.50", "price_max": "1900.00", "currency": "gbp", "rent_period": "monthly",
+        "move_in_date": day.isoformat(), "lease_months": 6, "property_type": "studio", "limit": 1,
+    }
+    for order, expected in [("price_asc", other), ("price_desc", match)]:
+        response = await client.get("/api/v1/buildings/public/search", params={**params, "sort_by": order})
+        assert response.status_code == 200, response.text
+        card, = response.json()
+        assert card["representative_unit_type_id"] == expected.id
+        assert card["currency"] == "GBP" and card["rent_period"] == "monthly"
+        assert card["min_rent"] == card["max_rent"] == float(expected.base_rent)
+        assert card["unit_type_count"] == 1
+        assert card["unit_type_tags"] == ["Studio"]
+        assert card["available_from"] == day.isoformat()
+        assert card["min_stay_months"] == expected.min_stay_months
+        assert card["can_book"] and card["booking_notice"] is None
+
+
+@pytest.mark.asyncio
+async def test_tenant_details_include_photos_period_and_remaining_inventory(client, session_maker):
+    """周租仅可咨询，已占满的户型不能继续预订，下架户型不可见。"""
+    creator = await _register_creator(client)
+    async with session_maker() as session:
+        building = await _add_institute(session, creator, name="Mixed inventory")
+        weekly = await _add_unit_type(session, building, name="Weekly", price=250, property_type="studio")
+        weekly.currency, weekly.rent_period = "GBP", RentPeriod.weekly
+        weekly.image_urls = ["/api/v1/uploads/cover.jpg", "extra.jpg"]
+        session.add(UnitTypeImage(unit_type_id=weekly.id, filename="cover.jpg", original_name="cover.jpg",
+                                  mime_type="image/jpeg", file_size=10, is_primary=True))
+        await _add_unit_type(session, building, name="Private", price=200, property_type="studio",
+                            status=UnitTypeStatus.offline)
+        full = await _add_unit_type(session, building, name="Full", price=150, property_type="studio")
+        session.add(Booking(user_id=creator, unit_type_id=full.id, institute_id=building.id,
+                            status=BookingStatus.contract_signed))
+        await session.commit()
+
+    for path in [f"{building.id}/tenant-detail", f"public/{building.id}"]:
+        detail = await client.get(f"/api/v1/buildings/{path}")
+        assert detail.status_code == 200, detail.text
+        units = {u["id"]: u for u in detail.json()["unit_types"]}
+        assert set(units) == {weekly.id, full.id}
+        assert not units[full.id]["is_rentable"] and not units[full.id]["can_book"]
+        assert not units[full.id]["has_vacancy"] and units[full.id]["available_count"] == 0
+        unit = units[weekly.id]
+        assert unit["rent_period"] == "weekly" and unit["currency"] == "GBP"
+        assert unit["is_rentable"] and not unit["can_book"]
+        assert "顾问" in unit["booking_notice"]
+        assert unit["image_urls"] == ["cover.jpg", "extra.jpg"]
+        assert unit["images"][0]["is_primary"]
+
+    response = await client.get(f"/api/v1/unit-types/{weekly.id}/lease-pricing",
+                                params={"move_in_date": "2030-09-01"})
+    assert response.status_code == 422 and "顾问" in response.json()["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_confirmation_preserves_decimal_total_and_rejects_weekly(client, session_maker):
+    """自选租期的确认订单与快照一致，周租不能按月下单。"""
+    from starlette.requests import Request
+    from fastapi import HTTPException
+    from app.api.v1.routes.bookings import confirm_booking_with_policies, create_booking
+    from app.models.booking_flow_draft import BookingFlowDraft
+    from app.models.tenant import Tenant
+    from app.models.user import User
+    from app.schemas.booking import BookingCreate
+    from app.schemas.policy import BookingConfirmationCreate
+    from app.services.policy_service import POLICIES
+
+    creator = await _register_creator(client)
+    async with session_maker() as session:
+        user = await session.get(User, creator)
+        tenant = Tenant(user_id=creator, chinese_name="测试租客", emergency_chinese_name="联系人")
+        session.add(tenant)
+        building = await _add_institute(session, creator, name="Booking")
+        unit = await _add_unit_type(session, building, name="Custom", price=1234, property_type="studio")
+        unit.base_rent, unit.currency, unit.rent_period = Decimal("1234.56"), "CNY", RentPeriod.weekly
+        session.add(BookingFlowDraft(user_id=creator, tenant_id=tenant.id, unit_type_id=unit.id,
+                                     current_step="review", move_in_date="2090-09-01", lease_months=5))
+        await session.commit()
+        confirmation = BookingConfirmationCreate(
+            unit_type_id=unit.id, move_in_date=date(2090, 9, 1), lease_months=5,
+            policy_acceptances=[{"key": k, "version": int(v.version.split(".")[0]),
+                                 "content_hash": v.content_hash} for k, v in POLICIES.items()],
+        )
+        request = Request({"type": "http"})
+        with pytest.raises(HTTPException) as exc:
+            await confirm_booking_with_policies(confirmation, request, session, user)
+        assert exc.value.status_code == 422 and "顾问" in exc.value.detail
+        with pytest.raises(HTTPException) as exc:
+            await create_booking(BookingCreate(unit_type_id=unit.id), session, user)
+        assert exc.value.status_code == 422 and "顾问" in exc.value.detail
+
+        unit.rent_period = RentPeriod.monthly
+        await session.commit()
+        result = await confirm_booking_with_policies(confirmation, request, session, user)
+    async with session_maker() as session:
+        order = await session.get(Booking, result.booking_id)
+        assert order.total_rent == Decimal("6172.80")
+        options = order.application_data["pricing_snapshot"]["options"]
+        selected = next(option for option in options if option["months"] == 5)
+        assert selected["prices"]["monthly_rent"]["local"]["minor_units"] == 123456
+        assert selected["prices"]["rent_total"]["local"]["decimal"] == "6172.80"

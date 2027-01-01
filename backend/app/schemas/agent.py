@@ -10,6 +10,7 @@ from app.schemas.property import PropertySearchResult
 AgentFilterField = Literal[
     "country",
     "currency",
+    "rent_period",
     "city",
     "district",
     "price_min",
@@ -116,6 +117,7 @@ class AgentFilters(BaseModel):
     # ── 基础字段（前端 filter bar） ──
     country: str | None = None
     currency: str | None = None
+    rent_period: Literal["monthly", "weekly"] | None = None
     city: str | None = None
     district: str | None = None
     price_min: float | None = Field(default=None, ge=0)
@@ -131,7 +133,7 @@ class AgentFilters(BaseModel):
     area_max: float | None = Field(default=None, ge=0)  # 最大面积
     min_lease_months: int | None = Field(default=None, ge=1)  # 最短租期
     max_lease_months: int | None = Field(default=None, ge=1)  # 最长租期
-    available_from: str | None = None           # 可入住时间（YYYYMM 格式）
+    available_from: str | None = None           # 入住时间（YYYYMM 或 YYYYMMDD）
 
     # ── 周边配套硬约束（LLM 提取） ──
     poi_requirements: list[dict] | None = None  # [{"type": "地铁站", "max_distance_m": 500}, ...]
@@ -158,7 +160,7 @@ class AgentMessageRequest(BaseModel):
     # 搜索页当前筛选条件；本轮自然语言或 filters 中的值优先覆盖。
     context_filters: AgentFilters | None = None
     # 唯一合法的显式清除通道；filters/context_filters 中的 null 仅表示未提供。
-    clear_fields: list[AgentFilterField] = Field(default_factory=list, max_length=23)
+    clear_fields: list[AgentFilterField] = Field(default_factory=list, max_length=24)
     compare_property_ids: list[int] | None = None  # 前端候选清单勾选后传，触发对比意图
     mode: str | None = "auto"
     # 自动判断任务边界；显式 continue/new 供前端或用户确认后覆盖规则判断。

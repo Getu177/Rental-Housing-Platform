@@ -1,6 +1,8 @@
+"""预约请求和响应模型。"""
 from datetime import date, datetime
+from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from app.models.booking import BookingStatus
 
@@ -15,7 +17,7 @@ class BookingCreate(BaseModel):
     deposit_amount: int | None = None
     service_fee: int | None = None
     lease_months: int | None = None
-    total_rent: int | None = None
+    total_rent: Decimal | None = Field(default=None, max_digits=14, decimal_places=2)
     application_data: dict | None = None
 
 
@@ -48,7 +50,12 @@ class BookingRead(BaseModel):
     deposit_status: str | None = None
     payment_transaction_id: str | None = None
     lease_months: int | None = None
-    total_rent: int | None = None
+    total_rent: Decimal | None = Field(default=None, max_digits=14, decimal_places=2)
     application_data: dict | None = None
     created_at: datetime
     updated_at: datetime
+
+    @field_serializer("total_rent", when_used="json")
+    def serialize_total_rent(self, value: Decimal | None) -> float | None:
+        """仅在响应序列化时转为 JSON 数值，兼容原有前端。"""
+        return float(value) if value is not None else None

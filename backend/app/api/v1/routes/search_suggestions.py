@@ -6,6 +6,7 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db_session
+from app.api.v1.routes.universities import university_alias_matches
 from app.models.institute import Institute
 from app.models.unit_type import UnitType
 from app.models.university import University
@@ -255,7 +256,7 @@ async def get_search_suggestions(
                 University.name.ilike(search_term),
                 University.name_cn.ilike(search_term),
                 University.abbreviation.ilike(search_term),
-                University.aliases.any(func.lower(q.strip())),
+                university_alias_matches(db, q),
             ),
         ]
         if country:

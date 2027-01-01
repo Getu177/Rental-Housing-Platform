@@ -1,6 +1,6 @@
 """租期价格计算服务 — 根据户型 UnitType、入住日期、汇率生成不可变价格快照。"""
 import calendar
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pydantic import BaseModel
 
@@ -47,6 +47,16 @@ class LeasePricing(BaseModel):
     options: list[PricingOption]
 
 
+def pricing_notice(unit_type) -> str | None:
+    """未确认计价规则的房型可以展示原价，但不能生成月租报价或订单。"""
+    period = getattr(unit_type, "rent_period", "monthly")
+    if getattr(period, "value", period) != "monthly":
+        return "该户型按周或其他周期计租，暂不支持在线预订，请联系顾问确认租期和总价。"
+    if not getattr(unit_type, "currency", None) or not unit_type.base_rent or unit_type.base_rent <= 0:
+        return "该户型租金或币种待核实，请联系顾问确认。"
+    return None
+
+
 class LeasePricingService:
     """根据房源、租期计算价格选项。"""
 
@@ -60,15 +70,20 @@ class LeasePricingService:
         return date(year, month, day)
 
     @staticmethod
-    async def calculate(unit_type, move_in_date_str: str) -> LeasePricing:
+    async def calculate(
+        unit_type, move_in_date_str: str | date, *, lease_months: int | None = None,
+    ) -> LeasePricing:
         """为指定 UnitType 和入住日期生成价格选项。"""
+        notice = pricing_notice(unit_type)
+        if notice:
+            raise ValueError(notice)
         move_in = date.fromisoformat(move_in_date_str) if isinstance(move_in_date_str, str) else move_in_date_str
 
         # 直接从 UnitType 读取价格
-        monthly = int(getattr(unit_type, "base_rent", 0) or 0) if unit_type else 0
-        currency = str(getattr(unit_type, "currency", None) or "CNY") if unit_type else "CNY"
+        monthly = Decimal(str(unit_type.base_rent)).quantize(Decimal("0.01"))
+        currency = str(unit_type.currency).strip().upper()
         quote = await ExchangeRateService.quote_to_cny(currency)
-        min_stay = int(getattr(unit_type, "min_stay_months", 3) or 3) if unit_type else 3
+        min_stay = int(getattr(unit_type, "min_stay_months", 3) or 3)
         settings = get_settings()
         booking_deposit_cny = settings.booking_deposit_amount_cny
         booking_deposit_minor = int(booking_deposit_cny * 100)
@@ -80,20 +95,26 @@ class LeasePricingService:
         if not term_months:
             term_months = [min_months]
 
+        # 保存实际选择的自定义租期，避免订单与合同重新拼算金额。
+        if lease_months is not None and lease_months not in term_months:
+            if lease_months < max(1, min_stay):
+                raise ValueError(f"租期至少为 {min_stay} 个月")
+            term_months = sorted([*term_months, lease_months])
+
         options = []
         for months in term_months:
             end = LeasePricingService.add_calendar_months(move_in, months)
             rent_total = monthly * months
 
-            def _mk(amount: int, target_currency: str = currency) -> Money:
+            def _mk(amount: Decimal | int, target_currency: str = currency) -> Money:
                 return Money(
                     currency=target_currency,
-                    minor_units=amount * 100,
+                    minor_units=int(amount * 100),
                     minor_unit_exponent=2,
-                    decimal=f"{amount}.00",
+                    decimal=f"{amount:.2f}",
                 )
 
-            def _cny(amount: int) -> Money:
+            def _cny(amount: Decimal | int) -> Money:
                 converted = (Decimal(amount) * quote.rate_to_cny).quantize(Decimal("0.01"))
                 return Money(
                     currency="CNY",

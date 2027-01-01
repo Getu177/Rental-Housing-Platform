@@ -110,22 +110,22 @@ window.addEventListener('unhandledrejection', (e) => {
 </script>
 
 <style>
-/* ===== 全局橙白主题 — 租房品牌色 ===== */
+/* ===== 安寓全局主题 — 租房品牌色 ===== */
 :root {
-  --primary: #FF6B35;
-  --primary-light: #FFF4ED;
-  --primary-dark: #E85D2C;
+  --primary: #087768;
+  --primary-light: #e6f4ef;
+  --primary-dark: #07594f;
   --success: #67c23a;
   --warning: #e6a23c;
   --danger: #f56c6c;
-  --info: #909399;
-  --bg: #f5f6f8;
+  --info: #687e78;
+  --bg: #f6f7f3;
   --bg-white: #ffffff;
-  --text-primary: #303133;
-  --text-secondary: #606266;
-  --text-muted: #909399;
-  --border: #e4e7ed;
-  --border-light: #ebeef5;
+  --text-primary: #143f38;
+  --text-secondary: #48635e;
+  --text-muted: #687e78;
+  --border: #dae4df;
+  --border-light: #e6ede9;
   --radius-sm: 8px;
   --radius: 12px;
   --radius-lg: 16px;
@@ -135,15 +135,15 @@ window.addEventListener('unhandledrejection', (e) => {
   --shadow-lg: 0 4px 24px rgba(0, 0, 0, 0.08);
 
   /* ── 覆盖 Element Plus 原生主题变量 ── */
-  --el-color-primary: #FF6B35;
-  --el-color-primary-light-3: #FF8F64;
-  --el-color-primary-light-5: #FFA982;
-  --el-color-primary-light-7: #FFC7AD;
-  --el-color-primary-light-8: #FFDDCD;
-  --el-color-primary-light-9: #FFF4ED;
-  --el-color-primary-dark-2: #E85D2C;
-  --el-color-primary-dark-4: #D14E20;
-  --el-color-primary-dark-6: #B33F16;
+  --el-color-primary: #087768;
+  --el-color-primary-light-3: #379b8d;
+  --el-color-primary-light-5: #78bbad;
+  --el-color-primary-light-7: #b5dbd0;
+  --el-color-primary-light-8: #d3ece5;
+  --el-color-primary-light-9: #e6f4ef;
+  --el-color-primary-dark-2: #07594f;
+  --el-color-primary-dark-4: #10483f;
+  --el-color-primary-dark-6: #143f38;
 
   /* ── Element Plus 圆角统一 ── */
   --el-border-radius-base: 8px;

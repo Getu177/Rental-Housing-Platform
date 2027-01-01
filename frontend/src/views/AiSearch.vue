@@ -70,8 +70,8 @@
             @click="mobileSidebarOpen = true"
           />
           <div>
-            <h1><el-icon><MagicStick /></el-icon> AI 智能找房</h1>
-            <p>基于 main 的公寓与户型数据，结合当前对话和已保存偏好继续回答</p>
+            <h1><el-icon><MagicStick /></el-icon> AI 找房</h1>
+            <p>告诉我学校、预算、入住日期和租期，我会帮你筛选合适的户型。</p>
           </div>
         </div>
         <div class="chat-header-actions">
@@ -190,7 +190,7 @@
               v-if="message.role === 'assistant' && message.stateSummary?.chips.length"
               class="state-row"
             >
-              <span class="row-label">本轮记住</span>
+              <span class="row-label">当前条件</span>
               <span v-for="chip in message.stateSummary.chips" :key="chip.key">{{ chip.label }}</span>
             </div>
 
@@ -204,7 +204,7 @@
                 :key="`${source.label}-${source.status}`"
                 :class="{ missing: source.status === 'missing' }"
               >
-                {{ source.label }}{{ source.status === 'missing' ? '待补充' : '已核验' }}
+                {{ source.label === '实时库存' ? '登记库存' : source.label }}{{ source.status === 'missing' ? '待补充' : '' }}
               </span>
             </div>
 
@@ -302,7 +302,7 @@
             show-word-limit
             resize="none"
             :disabled="sending || loadingHistory"
-            placeholder="描述需求，或继续问「刚才第二个户型离学校多远？」（Shift+Enter 换行）"
+            placeholder="例如 UCL 附近，9 月入住，每周 £260 以内"
             @keydown="handleComposerKeydown"
           />
           <el-button
@@ -342,6 +342,7 @@
 </template>
 
 <script setup lang="ts">
+import { agentStayQuery } from '@/utils/stayQuery'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
@@ -413,6 +414,7 @@ let activeStream: AbortController | null = null
 const FILTER_KEYS = new Set<keyof AgentFilters>([
   'country',
   'currency',
+  'rent_period',
   'city',
   'district',
   'institute_id',
@@ -509,7 +511,8 @@ function filterChips(filters: AgentFilters): string[] {
     const min = filters.price_min != null ? Number(filters.price_min).toLocaleString() : '不限'
     const max = filters.price_max != null ? Number(filters.price_max).toLocaleString() : '不限'
     const currency = filters.currency ? ` ${filters.currency}` : ''
-    chips.push(`预算：${min}–${max}${currency}`)
+    const period = filters.rent_period === 'weekly' ? '/周' : filters.rent_period === 'monthly' ? '/月' : ''
+    chips.push(`预算：${min}–${max}${currency}${period}`)
   }
   if (filters.property_type) chips.push(`户型：${filters.property_type}`)
   else if (filters.room_type) chips.push(`户型：${filters.room_type}`)
@@ -525,7 +528,8 @@ function sessionTitle(session: AgentSessionSummary): string {
 }
 
 function relativeTime(value: string): string {
-  const timestamp = Date.parse(value)
+  // 后端历史时间未带偏移时使用 UTC，防止本地用户刚提交就显示数小时前。
+  const timestamp = Date.parse(/^\d{4}-\d{2}-\d{2}T[0-9:.]+$/.test(value) ? value + 'Z' : value)
   if (!Number.isFinite(timestamp)) return ''
   const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000))
   if (minutes < 1) return '刚刚'
@@ -835,7 +839,16 @@ async function send(
     if (activeStream === controller) activeStream = null
     sending.value = false
     void agentChat.fetchSessions()
-    await scrollToBottom()
+    if (assistantMessage.recommendations?.length) {
+      // 优先展示户型卡片，避免长回复把可点的推荐挤出首屏。
+      if (scrollFrame !== null) window.cancelAnimationFrame(scrollFrame)
+      scrollFrame = null
+      await nextTick()
+      const cards = chatAreaRef.value?.querySelectorAll('.recommendation-shell')
+      if (cards?.length) cards[cards.length - 1].scrollIntoView?.({ block: 'start' })
+    } else {
+      await scrollToBottom()
+    }
   }
 }
 
@@ -918,7 +931,7 @@ function goDetail(unitTypeId: number, instituteId?: number): void {
     void router.push({
       name: 'building-detail',
       params: { id: String(instituteId) },
-      query: { unit_type_id: String(unitTypeId) },
+      query: { ...agentStayQuery(preferenceSnapshot.value), unit_type_id: String(unitTypeId) },
     })
     return
   }
@@ -927,7 +940,7 @@ function goDetail(unitTypeId: number, instituteId?: number): void {
   void router.push({
     name: 'property-detail',
     params: { id: String(unitTypeId) },
-    query: { unit_type_id: String(unitTypeId) },
+    query: { ...agentStayQuery(preferenceSnapshot.value), unit_type_id: String(unitTypeId) },
   })
 }
 
@@ -1010,7 +1023,7 @@ onMounted(async () => {
     } else {
       await agentChat.ensureSession()
     }
-    if (sessionId.value !== null && String(route.query.session || '') !== String(sessionId.value)) {
+    if (sessionId.value !== null && !route.query.q && String(route.query.session || '') !== String(sessionId.value)) {
       await router.replace({
         name: 'ai-search',
         query: { ...route.query, session: String(sessionId.value) },
@@ -1027,8 +1040,18 @@ onMounted(async () => {
   const routeQuery = typeof route.query.q === 'string' ? route.query.q.trim() : ''
   const pendingQuery = agentChat.consumeQuery()?.trim() || ''
   const initialQuery = routeQuery || pendingQuery
-  if (initialQuery) await send(initialQuery)
-  await scrollToBottom()
+  // 首页需求只在进入时提交一次，避免从房源详情返回或刷新时重复计费与生成。
+  if (initialQuery && sessionId.value !== null) {
+    const previous = [...messages.value].reverse().find((item) => item.role === 'user')
+    const isReplay = String(route.query.session || '') === String(sessionId.value)
+      && previous?.content.trim() === initialQuery
+    await router.replace({ name: 'ai-search', query: { session: String(sessionId.value) } })
+    if (!isReplay) await send(initialQuery)
+    else await scrollToBottom()
+  } else {
+    if (initialQuery) inputText.value = initialQuery
+    await scrollToBottom()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -1080,15 +1103,15 @@ onBeforeUnmount(() => {
 .chat-header p { margin: 4px 0 0; color: #8793a2; font-size: 11px; }
 .mobile-history-button, .mobile-sidebar-backdrop { display: none; }
 
-.chat-area { flex: 1; min-height: 0; padding: 15px 16px; overflow-y: auto; overscroll-behavior: contain; background: #fbfcfe; }
+.chat-area { flex: 1; min-height: 0; padding: 15px 16px; overflow-y: auto; overscroll-behavior: contain; background: #f6f8f5; }
 .history-loading { height: 100%; display: grid; place-content: center; grid-auto-flow: column; gap: 8px; color: #8793a2; font-size: 13px; }
 .message-block + .message-block { margin-top: 17px; }
 .bubble-row { display: flex; }
 .message-block.user .bubble-row { justify-content: flex-end; }
 .message-bubble { max-width: min(760px, 82%); padding: 10px 14px; border-radius: 12px; overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; }
-.message-bubble.user { color: #fff; background: #3278ba; border-bottom-right-radius: 3px; }
+.message-bubble.user { color: #fff; background: #087768; border-bottom-right-radius: 3px; }
 .message-bubble.assistant { color: #354253; background: #fff; border: 1px solid #e4e9ef; border-bottom-left-radius: 3px; box-shadow: 0 2px 8px rgb(39 61 86 / 5%); }
-.assistant-label { display: block; margin-bottom: 3px; color: #3a79b3; font-size: 10.5px; font-weight: 700; }
+.assistant-label { display: block; margin-bottom: 3px; color: #0b6558; font-size: 10.5px; font-weight: 700; }
 .message-text { white-space: pre-wrap; }
 .processing-note, .degraded-note, .understanding-note { width: fit-content; max-width: 82%; margin: 7px 0 0 6px; color: #718196; font-size: 11px; }
 .processing-note { display: flex; align-items: center; gap: 5px; }
@@ -1098,7 +1121,7 @@ onBeforeUnmount(() => {
 .welcome-actions { width: min(590px, 90%); margin-top: 9px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .welcome-actions button { min-width: 0; padding: 10px; display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 8px; text-align: left; border: 1px solid #d7e4f0; border-radius: 10px; color: #344c63; background: #fff; cursor: pointer; transition: border-color 150ms, background 150ms, transform 150ms; }
 .welcome-actions button:hover { border-color: #75a7d4; background: #f4f9fe; transform: translateY(-1px); }
-.welcome-action-icon { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; color: #fff; background: #3278ba; font-size: 17px; }
+.welcome-action-icon { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; color: #fff; background: #087768; font-size: 17px; }
 .welcome-action-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .welcome-action-copy strong { font-size: 12px; }
 .welcome-action-copy small { overflow: hidden; color: #8190a0; font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1111,10 +1134,10 @@ onBeforeUnmount(() => {
 .recommendation-row { display: flex; gap: 10px; padding-bottom: 6px; overflow-x: auto; scroll-snap-type: x proximity; }
 
 .state-row, .source-row, .quick-row { margin: 7px 0 0 4px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.state-row > span:not(.row-label), .source-row > span:not(.row-label) { padding: 4px 8px; border-radius: 999px; color: #3d668c; background: #eaf3fc; font-size: 10.5px; }
+.state-row > span:not(.row-label), .source-row > span:not(.row-label) { padding: 4px 8px; border-radius: 999px; color: #135c4e; background: #e5f3ef; font-size: 10.5px; }
 .source-row > span.missing { color: #936822; background: #fff5df; }
 .row-label { color: #8794a2; font-size: 10.5px; }
-.quick-row button, .faq-row button { padding: 5px 10px; border: 1px solid #c5daec; border-radius: 999px; color: #35658f; background: #fff; font-size: 11px; white-space: nowrap; cursor: pointer; }
+.quick-row button, .faq-row button { padding: 5px 10px; border: 1px solid #bfdbd2; border-radius: 999px; color: #145e54; background: #fff; font-size: 11px; white-space: nowrap; cursor: pointer; }
 .quick-row button:hover, .faq-row button:hover { border-color: #6fa4d1; background: #edf6fe; }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
 
@@ -1140,7 +1163,21 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   .mobile-sidebar-backdrop { position: absolute; inset: 0; z-index: 20; display: block; border: 0; background: rgb(28 42 58 / 34%); }
   .mobile-history-button { display: inline-flex; flex: 0 0 auto; }
   .chat-header { min-height: 56px; padding: 8px 10px; }
-  .chat-header h1 { font-size: 15px; }
+  .chat-header { min-height:58px; flex-shrink:0; flex-wrap:wrap; gap:6px }
+  .chat-header h1 { font-size:15px; white-space:nowrap; gap:4px; color:#143f38 }
+  .chat-heading { gap:6px }
+  .chat-heading h1 .el-icon { display:none }
+  .chat-header-actions { gap:5px }
+  .chat-header-actions :deep(.el-button) { min-width:0; height:32px; padding:5px 7px; font-size:12px; border-radius:9px }
+  .chat-header-actions :deep(.el-icon) { display:none }
+  .chat-header-actions :deep(.el-icon + span) { margin-left:0 }
+  .chat-area .message-bubble { font-size:14px }
+  .chat-area .recommendation-shell { padding:8px; background:#fff; scroll-margin-top:4px }
+  .chat-area .recommendation-head strong { font-size:15px; color:#143f38 }
+  .chat-area .recommendation-head span { font-size:12px }
+  .chat-area .recommendation-row > * { max-width:96% }
+  .composer :deep(.el-textarea__inner) { font-size:14px; padding-right:10px; padding-bottom:18px }
+  .chat-main { width:100% }
   .chat-header p { display: none; }
   .chat-header > .el-button { padding: 7px 9px; font-size: 11px; }
   .chat-area { padding: 12px 9px; }
@@ -1151,8 +1188,9 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   .compare-bar span { grid-column: 1 / -1; margin-right: 0; }
   .compare-bar :deep(.el-button) { min-width: 0; margin: 0; padding: 5px 8px; }
   .composer { padding: 8px; }
-  .composer-row { grid-template-columns: minmax(0, 1fr) 40px; }
-  .send-button { width: 40px; padding: 0; font-size: 0; }
+  .composer-row { grid-template-columns: minmax(0, 1fr) 54px; }
+  .send-button { width:54px; padding:0; font-size:13px; border-radius:10px }
+  .send-button :deep(.el-icon) { display:none }
 }
 </style>
 

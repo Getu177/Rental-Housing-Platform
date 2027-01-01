@@ -27,7 +27,7 @@
       </div>
 
       <div class="price-row">
-        <strong>{{ monthlyRent }}</strong><span>/月</span>
+        <strong>{{ listedRent }}</strong><span>{{ p.rent_period === 'weekly' ? '/周' : p.rent_period === 'monthly' ? '/月' : ' · 周期待确认' }}</span>
         <em v-if="p.special_offer" :title="p.special_offer">{{ p.special_offer }}</em>
       </div>
 
@@ -137,7 +137,7 @@ const imageUrl = computed(() => {
   return getImageUrl(primary.filename)
 })
 
-const monthlyRent = computed(() => {
+const listedRent = computed(() => {
   const amount = p.value.base_rent ?? p.value.price_monthly ?? 0
   const currency = p.value.currency || countryToCurrency(p.value.country)
   return formatPrice(amount, currency, p.value.country)
@@ -251,10 +251,10 @@ const poiItems = computed(() => Object.entries(props.rec.poi_distances || {})
 
 .rec-body { flex: 1; min-width: 0; padding: 14px 15px 15px; display: flex; flex-direction: column; gap: 9px; }
 .title-group { min-width: 0; }
-.title-group h3 { min-height: 42px; margin: 0; overflow: hidden; color: #2f3d4e; font-size: 17px; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.title-group h3 { min-height: 23px; margin: 0; overflow: hidden; color: #143f38; font-size: 17px; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .unit-type-name { margin-top: 3px; overflow: hidden; color: #718197; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
 .price-row { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
-.price-row strong { color: #e45b48; font-size: 21px; }
+.price-row strong { color: #087768; font-size: 21px; }
 .price-row span { color: #8d98a5; font-size: 11px; }
 .price-row em { margin-left: 4px; overflow: hidden; color: #d78b20; font-size: 11px; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
 .spec-row, .amenity-row, .nearby-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
@@ -279,6 +279,11 @@ const poiItems = computed(() => Object.entries(props.rec.poi_distances || {})
 .actions { margin-top: auto; padding-top: 5px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .detail-button { height: 33px; padding: 0 14px; border: 1px solid var(--el-color-primary, #409eff); border-radius: 8px; color: var(--el-color-primary, #409eff); background: #f3f8fd; font-size: 12px; font-weight: 600; cursor: pointer; }
 .detail-button:hover { color: #fff; background: var(--el-color-primary, #409eff); }
-.cart-button { width: 32px; height: 32px; flex: 0 0 32px; display: grid; place-content: center; border: 0; border-radius: 50%; color: #fff; background: #67c23a; box-shadow: 0 2px 7px rgb(103 194 58 / 35%); cursor: pointer; }
+.cart-button { width: 32px; height: 32px; flex: 0 0 32px; display: grid; place-content: center; border: 0; border-radius: 50%; color: #fff; background: #087768; box-shadow: 0 2px 7px rgb(8 119 104 / 18%); cursor: pointer; }
 .cart-button.added { color: #417d25; background: #dff2d4; box-shadow: none; }
+@media (max-width:720px) {
+  .rec-card { min-height:0 }
+  .rec-image { height:138px; flex-basis:138px }
+  .rec-body { gap:7px; padding:12px }
+}
 </style>

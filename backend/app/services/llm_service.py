@@ -68,30 +68,32 @@ class LLMService:
     - 可通过 provider 参数切换到 OpenAI
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, for_agent: bool = False) -> None:
         settings = get_settings()
+        provider = settings.agent_llm_provider if for_agent else "auto"
+        model = settings.agent_chat_model.strip() if for_agent else ""
 
         # DeepSeek client（默认用于 LLM 调用）
         # timeout：避免上游偶发挂起时用户长时间"没反应"，超时走各调用方的降级路径
         self._deepseek_client: AsyncOpenAI | None = None
-        if settings.deepseek_api_key:
+        if provider in {"auto", "deepseek"} and settings.deepseek_api_key:
             self._deepseek_client = AsyncOpenAI(
                 api_key=settings.deepseek_api_key,
                 base_url=settings.deepseek_base_url,
                 timeout=30.0,
                 max_retries=1,
             )
-        self._deepseek_model = settings.deepseek_chat_model
+        self._deepseek_model = model or settings.deepseek_chat_model
 
         # OpenAI client 作为 fallback
         self._openai_client: AsyncOpenAI | None = None
-        if settings.openai_api_key:
+        if provider in {"auto", "openai"} and settings.openai_api_key:
             self._openai_client = AsyncOpenAI(
                 api_key=settings.openai_api_key,
                 timeout=30.0,
                 max_retries=1,
             )
-        self._openai_model = settings.openai_chat_model
+        self._openai_model = model or settings.openai_chat_model
 
     @property
     def _client(self) -> AsyncOpenAI:
@@ -329,3 +331,17 @@ def get_llm_service() -> LLMService:
     if _llm_service is None:
         _llm_service = LLMService()
     return _llm_service
+
+
+_agent_llm_service: LLMService | None = None
+
+
+def get_agent_llm_service() -> LLMService:
+    """找房模型按需独立配置，未指定时复用原有连接和账号。"""
+    global _agent_llm_service
+    settings = get_settings()
+    if settings.agent_llm_provider == "auto" and not settings.agent_chat_model.strip():
+        return get_llm_service()
+    if _agent_llm_service is None:
+        _agent_llm_service = LLMService(for_agent=True)
+    return _agent_llm_service

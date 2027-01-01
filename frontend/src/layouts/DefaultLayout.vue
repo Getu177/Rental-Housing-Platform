@@ -1,12 +1,21 @@
+<!-- 安寓公共布局，负责移动端导航、选校与用户菜单 -->
 <template>
   <el-container class="layout-container" :class="{ 'fixed-page': route.meta.fixedPage }">
     <!-- Top Navigation -->
-    <el-header class="layout-header">
+    <el-header class="layout-header" :class="{ 'is-home': route.path === '/' }">
       <div class="header-left">
-        <router-link to="/" class="logo">
-          <span class="logo-icon">🏠</span>
+        <router-link to="/" class="logo" aria-label="安寓首页">
+          <svg class="logo-icon" viewBox="0 0 36 36" aria-hidden="true">
+            <rect width="36" height="36" rx="10" fill="#087768"/>
+            <path d="M6 17 18 7l12 10M10 16v10h5v-7h6v7h5V16" fill="none" stroke="white" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="18" cy="14" r="1.9" fill="#ffd77d"/>
+          </svg>
           <span class="logo-text">安寓</span>
         </router-link>
+        <nav v-if="route.path === '/'" class="home-nav" aria-label="找房导航">
+          <router-link to="/search">全部房源</router-link>
+          <router-link to="/ai-search">AI 找房</router-link>
+        </nav>
       </div>
 
       <div class="header-center" v-if="route.path !== '/'">
@@ -15,11 +24,11 @@
             <el-input
               ref="searchInputRef"
               v-model="searchQuery"
-              placeholder="搜索学校、城市或地区..."
-              :prefix-icon="Search"
+              placeholder="学校或城市" aria-label="搜索学校、城市或地区"
               class="search-input"
               size="large"
               @keyup.enter="handleSearchSubmit"
+              @keydown.esc="showSuggestions = false"
               @focus="onSearchFocus"
               @blur="onSearchBlur"
               @input="onSearchInput"
@@ -59,7 +68,7 @@
                       @mousedown.prevent="selectCity(city)"
                     >
                       <span class="card-name">{{ cityLabel(city) }}</span>
-                      <span class="card-sub">{{ city.count }} 套房源</span>
+                      <span class="card-sub">{{ city.count }} 个户型</span>
                     </div>
                   </div>
                 </div>
@@ -113,7 +122,7 @@
                       @mousedown.prevent="selectCity(city)"
                     >
                       <span class="card-name">{{ cityLabel(city) }}</span>
-                      <span class="card-sub">{{ city.count }} 套房源</span>
+                      <span class="card-sub">{{ city.count }} 个户型</span>
                     </div>
                   </div>
                 </div>
@@ -147,16 +156,16 @@
       <div class="header-right">
         <!-- 候选清单入口 -->
         <el-badge v-if="authStore.isLoggedIn" :value="cartStore.count" :hidden="cartStore.count === 0" :max="99" class="cart-badge">
-          <el-button :icon="ShoppingCart" circle class="cart-btn" @click="router.push('/cart')" />
+          <el-button :icon="ShoppingCart" circle class="cart-btn" aria-label="候选清单" @click="router.push('/cart')" />
         </el-badge>
         <template v-if="authStore.isLoggedIn">
           <el-tag v-if="authStore.isAdmin" type="danger" size="small" effect="dark">管理员</el-tag>
           <el-tag v-else-if="authStore.isLandlord" type="warning" size="small" effect="dark">公寓运营商</el-tag>
           <el-tag v-else-if="authStore.isMaintenance" type="success" size="small" effect="dark">维修师傅</el-tag>
-<el-tag v-else type="info" size="small" effect="plain">租客</el-tag>
+          <el-tag v-else type="info" size="small" effect="plain">租客</el-tag>
 
           <el-badge :value="unreadCount" :hidden="unreadCount === 0" :max="99">
-            <el-button :icon="Bell" circle @click="router.push('/notifications')" />
+            <el-button :icon="Bell" aria-label="消息通知" circle @click="router.push('/notifications')" />
           </el-badge>
 
           <el-dropdown trigger="click">
@@ -243,7 +252,8 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   Search, User, UserFilled, ArrowDown, Setting, SwitchButton,
-  Bell, ChatDotRound, DataAnalysis, Tickets, Loading, ShoppingCart, Grid, Tools, Warning,} from '@element-plus/icons-vue'
+  Bell, Document, DataAnalysis, Tickets, Loading, ShoppingCart, Grid, Tools, Warning,
+} from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAgentChatStore } from '@/stores/agentChat'
 import { normalSearchQuery } from '@/utils/normalSearch'
@@ -253,7 +263,6 @@ import api from '@/services/api'
 import { propertyService } from '@/services/property'
 import GlobalFooter from '@/components/GlobalFooter.vue'
 import GlobalSidebar from '@/components/GlobalSidebar.vue'
-import { formatPrice } from '@/data/currency'
 
 interface SuggestionSchool {
   type: string
@@ -272,7 +281,7 @@ interface SuggestionCity {
   name: string
   country: string
   count: number
-  query: { district: string; country: string }
+  query: { city: string; country: string }
 }
 
 interface SuggestionProperty {
@@ -311,13 +320,18 @@ const hasAnySuggestions = computed(() =>
 
 // ── 搜索建议请求 ─────────────────────────
 
+let requestId = 0
+let matchesFor = ''
 async function fetchSuggestions(q: string) {
+  const request = ++requestId
   suggestionsLoading.value = true
   try {
     const params: Record<string, string | number> = { limit: 30 }
     if (q.trim()) params.q = q.trim()
     const resp = await api.get('/search/suggestions', { params })
+    if (request !== requestId || searchQuery.value.trim() !== q.trim()) return
     const data = resp.data
+    matchesFor = q.trim()
 
     if (q.trim()) {
       matchingSchools.value = data.matching_schools || []
@@ -325,23 +339,29 @@ async function fetchSuggestions(q: string) {
       matchingUniversities.value = data.matching_universities || []
       matchingProperties.value = data.matching_properties || []
     } else {
+      matchingUniversities.value = []
       matchingSchools.value = []
       matchingCities.value = (data.popular_cities || []).filter((c: any) => c.name)
       popularUniversities.value = data.popular_universities || []
       matchingProperties.value = []
     }
   } catch {
+    if (request !== requestId) return
+    matchesFor = ''
+    matchingUniversities.value = []
     matchingSchools.value = []
     matchingCities.value = []
     matchingProperties.value = []
   } finally {
-    suggestionsLoading.value = false
+    if (request === requestId && q.trim() === searchQuery.value.trim()) suggestionsLoading.value = false
   }
 }
 
 // ── 输入处理（防抖 300ms）─────────────────
 
 function onSearchInput() {
+  showSuggestions.value = true
+  suggestionsLoading.value = true
   if (debounceTimer) clearTimeout(debounceTimer)
   debounceTimer = setTimeout(() => {
     fetchSuggestions(searchQuery.value)
@@ -444,7 +464,7 @@ function selectSchool(school: SuggestionSchool) {
 function selectCity(city: SuggestionCity) {
   showSuggestions.value = false
   searchQuery.value = city.name
-  router.push({ name: 'search', query: normalSearchQuery({ city: city.name }, city.name) })
+  router.push({ name: 'search', query: normalSearchQuery({ city: city.name, country: city.country }, city.name) })
 }
 
 function selectProperty(prop: SuggestionProperty) {
@@ -458,9 +478,19 @@ async function handleSearchSubmit() {
   const q = searchQuery.value.trim()
   if (!q) return
   showSuggestions.value = false
+  // 顶栏回车和下拉选校保持一致，快速输入时等待本次关键词的建议。
+  if (debounceTimer) clearTimeout(debounceTimer)
+  if (matchesFor !== q) await fetchSuggestions(q)
+  if (searchQuery.value.trim() !== q) return
+  if (matchesFor === q) {
+    if (matchingUniversities.value[0]) return selectUniversity(matchingUniversities.value[0])
+    if (matchingCities.value[0]) return selectCity(matchingCities.value[0])
+    if (matchingProperties.value[0]) return selectProperty(matchingProperties.value[0])
+  }
   // 地理编码：把地址文本转为坐标 → 直接传给搜索结果页做半径搜索
   try {
     const geo = await propertyService.geocodeAddress(q)
+    if (q !== searchQuery.value.trim()) return
     if (geo.latitude && geo.longitude) {
       const query: Record<string, string> = {
         q, lat: String(geo.latitude), lng: String(geo.longitude), radius: '5',
@@ -472,7 +502,7 @@ async function handleSearchSubmit() {
       return
     }
   } catch { /* 地理编码失败则走纯文本搜索 */ }
-  router.push({ name: 'search', query: normalSearchQuery({ q }, q) })
+  if (q === searchQuery.value.trim()) router.push({ name: 'search', query: normalSearchQuery({ q }, q) })
 }
 
 // ── 通知 ─────────────────────────────────
@@ -496,7 +526,11 @@ onMounted(() => {
   if (authStore.isLoggedIn) cartStore.fetch()
 })
 
-onUnmounted(() => window.removeEventListener('notifications:changed', fetchUnreadCount))
+onUnmounted(() => {
+  if (debounceTimer) clearTimeout(debounceTimer)
+  if (blurTimer) clearTimeout(blurTimer)
+  window.removeEventListener('notifications:changed', fetchUnreadCount)
+})
 
 // 每次路由变化刷新未读数（从通知页回来时数字更新）
 watch(() => route.fullPath, () => {
@@ -531,156 +565,45 @@ watch(
 
 .layout-container.fixed-page {
   height: 100vh;
+  height: 100dvh;
   min-height: 0;
   overflow: hidden;
 }
 
-/* ── Header ───────────────────────── */
-
+/* 头部在窄屏优先给输入框留出空间 */
 .layout-header {
-  display: flex;
-  align-items: center;
-  background: var(--bg-white);
-  border-bottom: 1px solid var(--border);
-  padding: 0 24px;
-  height: 64px;
-  position: sticky;
-  top: 0;
-  z-index: 100;
-  box-shadow: var(--shadow-sm);
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 22px; background: white; border-bottom: 1px solid var(--border);
+  padding: 0 32px; height: 68px; position: sticky; top: 0; z-index: 100;
 }
-
-/* ── 三栏等宽布局，确保搜索栏真正居中 ── */
-
-.header-left {
-  flex: 1;
-  display: flex;
-  justify-content: flex-start;
-}
-
-.header-right {
-  flex: 1;
-  display: flex;
-  justify-content: flex-end;
-}
-
-.header-left .logo {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  text-decoration: none;
-}
-
-.logo-icon {
-  font-size: 26px;
-}
-
-.logo-text {
-  font-size: 17px;
-  font-weight: 700;
-  color: var(--primary);
-  letter-spacing: 0.5px;
-}
-
-.header-center {
-  flex: 0 1 640px;
-  max-width: 640px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.cart-badge {
-  flex-shrink: 0;
-}
-
-.cart-btn {
-  width: 42px;
-  height: 42px;
-  font-size: 18px;
-  color: var(--text-secondary, #606266);
-  border-color: var(--border, #dcdfe6);
-  transition: color 0.2s, border-color 0.2s;
-}
-
-.cart-btn:hover {
-  color: var(--primary);
-  border-color: var(--primary);
-}
-
-.header-search-area {
-  width: 100%;
-  position: static;
-}
-
+.is-home { padding-inline: max(24px, calc((100% - 1200px) / 2)); }
+.header-left, .header-right, .home-nav, .logo { display: flex; align-items: center; }
+.header-left, .header-right { flex-shrink: 0; }
+.header-right :deep(.el-button + .el-button) { margin: 0; }
+.header-right :deep(.el-button.is-round) { height: 36px; padding-inline: 19px; }
+.header-right :deep(.el-button.is-circle) { width: 35px; height: 35px; color: var(--text-primary); font-size: 16px; }
+.header-left .logo { gap: 9px; text-decoration: none; }
+.logo-icon { width: 36px; height: 36px; }
+.logo-text { font-size: 22px; font-weight: 700; color: var(--text-primary); letter-spacing: 1.5px; }
+.home-nav { gap: 28px; margin-left: 52px; }
+.home-nav a { font-size: 15px; text-decoration: none; font-weight: 500; color: var(--text-secondary); }
+.home-nav a:hover { color: var(--primary); }
+.header-center { flex: 1 1 540px; min-width: 0; max-width: 620px; }
 .header-search-wrapper {
-  display: flex;
-  align-items: center;
-  border-radius: 36px;
-  overflow: hidden;
-  height: 48px;
-  width: 100%;
-  transition: box-shadow 0.2s;
+  display: flex; align-items: center; background: var(--bg); padding: 3px;
+  border: 1px solid var(--border); border-radius: 12px; transition: box-shadow .15s;
 }
-
-.header-search-wrapper.focused {
-  box-shadow: 0 0 0 3px rgba(108, 92, 231, 0.15);
-}
-
-.search-input {
-  flex: 1;
-  border-radius: 36px 0 0 36px;
-  overflow: hidden;
-}
-
-.search-input :deep(.el-input__wrapper) {
-  border-radius: 36px 0 0 36px !important;
-  background: var(--bg-white) !important;
-  border: 2px solid #d0c8f0 !important;
-  box-shadow: none !important;
-  height: 48px;
-  padding-left: 16px;
-  transition: border-color 0.2s;
-}
-
-.search-input :deep(.el-input__wrapper:hover) {
-  border-color: #6c5ce7 !important;
-}
-
-.search-input :deep(.el-input__wrapper.is-focus) {
-  border-color: #6c5ce7 !important;
-}
-
-.search-input :deep(.el-input__inner) {
-  color: var(--text-primary);
-}
-
-.search-input :deep(.el-input__prefix) {
-  color: var(--text-muted);
-}
-
-.search-btn {
-  height: 48px !important;
-  border: 2px solid #6c5ce7 !important;
-  border-radius: 0 36px 36px 0 !important;
-  background: linear-gradient(135deg, #6c5ce7, #e94560) !important;
-  color: #fff !important;
-  font-size: 15px;
-  font-weight: 600;
-  margin-left: -2px;
-  padding: 0 18px !important;
-  transition: opacity 0.2s;
-}
-
-.search-btn:hover {
-  opacity: 0.9 !important;
-}
-
+.header-search-wrapper.focused { border-color: var(--primary); box-shadow: 0 0 0 3px #08776814; }
+.search-input { flex: 1; min-width: 0; }
+.search-input :deep(.el-input__wrapper) { background: transparent; box-shadow: none; height: 34px; padding: 0 12px; }
+.search-input :deep(.el-input__inner) { color: var(--text-primary); }
+.search-input :deep(.el-input__inner::placeholder) { color: var(--text-muted); }
+.search-btn { width: 44px; height: 34px; padding: 0; }
 /* ── 搜索建议下拉 ─────────────────────────── */
 
 .search-suggestions {
   position: absolute;
-  top: 58px;
+  top: 63px;
   left: 50%;
   transform: translateX(-50%);
   width: 680px;
@@ -856,4 +779,42 @@ watch(
   overflow: hidden;
 }
 
+.username { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestion-card { min-width: 0; min-height: 40px; }
+.suggestion-card .card-sub { max-width: 40%; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.layout-main :deep(.global-footer) { background: transparent; }
+.layout-main :deep(.footer-services) { display: none; }
+@media (max-width: 950px) {
+  .layout-header { padding: 0 18px; gap: 16px; }
+  .header-right, .user-dropdown { gap: 8px; }
+  .user-dropdown { padding: 0; }
+  .username, .header-right > .el-tag { display: none; }
+}
+@media (max-width: 768px) {
+  .layout-main { padding: 12px; }
+  .layout-header { padding: 0 12px; gap: 10px; height: 58px; }
+  .logo-icon { width: 31px; height: 31px; }
+  .logo-text { font-size: 19px; }
+  .home-nav { gap: 12px; margin-left: 16px; }
+  .home-nav a { font-size: 13px; }
+  .header-right :deep(.el-button.is-round) { padding: 0 12px; font-size: 13px; height: 34px; }
+  .search-suggestions { top: 56px; width: calc(100% - 24px); max-width: none; padding: 12px; max-height: min(480px, 58dvh); }
+  .suggestion-grid, .suggestion-grid.school-grid { grid-template-columns: minmax(0, 1fr); }
+  .search-btn { width: 36px; }
+  .search-input :deep(.el-input__wrapper) { padding: 0 8px; }
+  .search-input :deep(.el-input__inner) { font-size: 16px; }
+  .user-dropdown :deep(.el-icon) { display: none; }
+  .user-dropdown :deep(.el-avatar .el-icon) { display: inline-flex; }
+}
+@media (max-width: 560px) {
+  .layout-header:not(.is-home) .logo-text, .home-nav a:last-child { display: none; }
+  .layout-header:not(.is-home) .header-right > .el-button:not(.el-button--primary) { display: none; }
+  .header-right :deep(.el-button.is-circle) { width: 32px; height: 34px; border: none; }
+  .layout-header:not(.is-home) .header-right { gap: 4px; }
+}
+@media (max-width: 365px) {
+  .layout-header { padding: 0 9px; gap: 6px; }
+  .header-right { gap: 6px; }
+  .home-nav { margin-left: 10px; }
+}
 </style>

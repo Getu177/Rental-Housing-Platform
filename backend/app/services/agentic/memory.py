@@ -26,7 +26,7 @@ FILTER_FIELDS = frozenset({
     "area_max", "min_lease_months", "max_lease_months", "available_from",
     "poi_requirements", "commute_mode", "commute_minutes", "institution",
     "institute_id", "female_only", "safety_score_min", "hard_filters",
-    "soft_preferences", "p2_highlights", "currency",
+    "soft_preferences", "p2_highlights", "currency", "rent_period",
 })
 LIST_FILTER_FIELDS = frozenset({
     "amenities", "poi_requirements", "hard_filters", "soft_preferences",

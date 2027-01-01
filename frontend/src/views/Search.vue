@@ -1,43 +1,40 @@
 <template>
   <div class="search-page">
-    <!-- 大学模式顶部横幅 -->
-    <div v-if="searchMode === 'uni' && uniName" class="school-banner uni-banner">
-      <el-icon :size="22"><School /></el-icon>
-      <h1>靠近 {{ uniName }} 的房源</h1>
-    </div>
-
-    <!-- 学校模式顶部横幅 -->
-    <div v-if="searchMode === 'school' && schoolName" class="school-banner">
-      <el-icon :size="22"><School /></el-icon>
-      <h1>靠近 {{ schoolName }} 的房源</h1>
+    <div class="search-heading">
+      <div class="search-title">
+        <h1>{{ locationProblem ? '请确认学校位置' : heading }}</h1>
+        <p>{{ summary }}</p>
+      </div>
+      <button class="mobile-filters" type="button" :aria-expanded="filtersOpen" aria-controls="housing-filters" @click="filtersOpen = !filtersOpen">
+        <el-icon><Operation /></el-icon> 筛选{{ activeFilterCount ? ' · ' + activeFilterCount : '' }}
+      </button>
     </div>
 
     <div class="search-layout" :class="{ 'agent-open': agentOpen }">
       <!-- ════════════════════════════════════════════ -->
       <!--  左侧筛选栏                                 -->
       <!-- ════════════════════════════════════════════ -->
-      <aside class="filter-sidebar">
+      <button v-if="filtersOpen" class="filter-backdrop" aria-label="关闭筛选" @click="filtersOpen = false" />
+      <aside id="housing-filters" class="filter-sidebar" :class="{ expanded: filtersOpen }" @keydown.esc="filtersOpen = false">
+        <div class="sidebar-title-row">
+          <span class="sidebar-title">筛选条件</span>
+          <el-button text @click="resetFilters">重置</el-button>
+          <button class="mobile-filters" type="button" @click="filtersOpen = false">完成</button>
+        </div>
         <!-- 地图切换按钮 -->
         <el-button
           class="map-toggle-btn"
           :type="viewMode === 'map' ? 'primary' : 'default'"
-          @click="viewMode = viewMode === 'map' ? 'grid' : 'map'"
+          @click="viewMode = viewMode === 'map' ? 'grid' : 'map'; filtersOpen = false"
         >
           <el-icon><Location /></el-icon>
           {{ viewMode === 'map' ? '收起地图' : '地图看房' }}
         </el-button>
 
-        <div class="sidebar-title-row">
-          <span class="sidebar-title">筛选条件</span>
-          <el-button v-if="activeFilterCount > 0" size="small" text type="danger" @click="resetFilters">
-            清空 ({{ activeFilterCount }})
-          </el-button>
-        </div>
-
         <div v-if="agentFilterSynced && agentSyncedFilterChips.length" class="agent-synced-filters" aria-live="polite">
           <div class="agent-synced-title">
             <el-icon><ChatDotRound /></el-icon>
-            Agent 已同步到筛选栏
+            AI 已同步筛选条件
           </div>
           <div class="agent-synced-chips">
             <span v-for="chip in agentSyncedFilterChips" :key="chip">{{ chip }}</span>
@@ -47,7 +44,7 @@
         <!-- main 的公寓聚合搜索字段 -->
         <div class="filter-block">
           <div class="filter-block-title">国家 / 地区</div>
-          <el-select v-model="filters.country" placeholder="全部国家和地区" clearable filterable style="width:100%" @change="doSearch">
+          <el-select v-model="filters.country" placeholder="全部国家和地区" clearable filterable style="width:100%" @change="manualSearch('country')">
             <el-option v-for="country in countryOptions" :key="country.value" :label="country.label" :value="country.value" />
           </el-select>
         </div>
@@ -55,8 +52,8 @@
         <div class="filter-block">
           <div class="filter-block-title">城市 / 区域</div>
           <div class="location-inputs">
-            <el-input v-model="filters.city" placeholder="城市，例如 Singapore" clearable @change="doSearch" />
-            <el-input v-model="filters.district" placeholder="区域，例如 Jurong" clearable @change="doSearch" />
+            <el-input v-model="filters.city" placeholder="城市，例如 Singapore" clearable @change="manualSearch('city')" />
+            <el-input v-model="filters.district" placeholder="区域，例如 Jurong" clearable @change="manualSearch('district')" />
           </div>
         </div>
 
@@ -100,15 +97,32 @@
 
         <!-- ② 租金范围 -->
         <div class="filter-block">
-          <div class="filter-block-title">租金范围</div>
+          <div class="filter-block-title">预算与计价方式</div>
+          <small v-if="needsPriceBasis" class="price-basis">请先选币种和周租或月租，再按价格比较。</small>
+          <div class="filter-pair">
+            <select v-model="filters.currency" aria-label="币种" @change="manualSearch('currency')">
+              <option :value="undefined">全部币种</option>
+              <option v-for="code in currencies" :key="code" :value="code">{{ code }}</option>
+            </select>
+            <select v-model="filters.rent_period" aria-label="计价周期" @change="manualSearch('rent_period')">
+              <option :value="undefined">全部周期</option>
+              <option value="weekly">每周</option>
+              <option value="monthly">每月</option>
+            </select>
+          </div>
           <div class="price-row">
-            <el-input-number v-model="filters.price_min" :min="0" :step="500" placeholder="最低" controls-position="right" size="small" style="flex:1" @change="doSearch" />
+            <el-input-number v-model="filters.price_min" :min="0" :step="50" :precision="2" placeholder="最低" controls-position="right" size="small" style="flex:1" @change="manualSearch('price_min')" />
             <span class="price-dash">—</span>
-            <el-input-number v-model="filters.price_max" :min="0" :step="500" placeholder="最高" controls-position="right" size="small" style="flex:1" @change="doSearch" />
+            <el-input-number v-model="filters.price_max" :min="0" :step="50" :precision="2" placeholder="最高" controls-position="right" size="small" style="flex:1" @change="manualSearch('price_max')" />
           </div>
         </div>
 
-        <!-- 排序紧跟月租金，方便用户在调整预算后直接选择结果顺序 -->
+        <div class="filter-block">
+          <div class="filter-block-title">入住日期与租期</div>
+          <input class="move-date" type="date" v-model="filters.move_in_date" aria-label="计划入住日期" :min="today" @change="manualSearch('available_from')" />
+          <el-input-number v-model="filters.lease_months" :min="1" :max="120" :precision="0" placeholder="租期（月）" aria-label="租期月数" controls-position="right" style="width:100%" @change="manualSearch('min_lease_months', 'max_lease_months')" />
+          <small v-if="filters.move_in_date || filters.lease_months">按最早入住和最短租期初筛，完整租期房态需确认。</small>
+        </div>
         <div class="filter-block">
           <div class="filter-block-title">排序方式</div>
           <el-radio-group v-model="sortBy" class="fg-radio" @change="onSortChange">
@@ -126,7 +140,7 @@
           <div class="chip-row">
             <span v-for="opt in roomTypeOptions" :key="opt.value"
               class="chip" :class="{ on: filters.property_type === opt.value }"
-              @click="filters.property_type = filters.property_type === opt.value ? undefined : opt.value; doSearch()"
+              @click="filters.property_type = filters.property_type === opt.value ? undefined : opt.value; manualSearch('property_type', 'room_type', 'bedrooms')"
             >{{ opt.label }}</span>
           </div>
         </div>
@@ -174,7 +188,7 @@
             <el-tooltip :content="agentOpen ? '关闭 AI 租房管家' : '打开 AI 租房管家'" placement="bottom">
               <el-button :type="agentOpen ? 'primary' : 'default'" size="small" @click="toggleAgent">
                 <el-icon><ChatDotRound /></el-icon>
-                Agent
+                AI 找房
               </el-button>
             </el-tooltip>
           </div>
@@ -185,7 +199,15 @@
           <p>搜索中...</p>
         </div>
 
-        <el-empty v-else-if="filteredAndSortedResults.length === 0" description="暂无匹配房源，请调整筛选条件" />
+        <el-empty v-else-if="locationProblem || searchError" :description="locationProblem || searchError">
+          <el-button v-if="locationProblem && uniId" type="primary" @click="retrySchool">重新定位</el-button>
+          <el-button v-if="locationProblem" @click="clearSchool">清除学校</el-button>
+          <el-button v-else-if="needsPriceBasis" type="primary" @click="openBudgetFilters">设置预算</el-button>
+          <el-button v-else type="primary" @click="doSearch">重新搜索</el-button>
+        </el-empty>
+        <el-empty v-else-if="filteredAndSortedResults.length === 0" :description="hasManualConversationConflict ? '筛选条件相互冲突，请检查预算和地区' : '暂时没有符合这些条件的房源'">
+          <el-button @click="resetFilters">重置筛选</el-button>
+        </el-empty>
 
         <!-- ═══ 地图模式 ═══ -->
         <template v-else-if="viewMode === 'map'">
@@ -193,7 +215,7 @@
             <!-- 房源列表列 -->
             <div class="map-property-col" ref="propertyListCol">
               <div v-for="p in filteredAndSortedResults" :key="p.id" :id="'prop-'+p.id" class="map-property-card building-result">
-                <PropertyCard entity="building" :property="p" :commute="commuteMap[p.id]" :no-navigate="true" @click="flyToProperty(p)" />
+                <PropertyCard entity="building" :link-query="detailStay" :property="p" :commute="commuteMap[p.id]" :no-navigate="true" @click="flyToProperty(p)" />
               </div>
             </div>
             <!-- 地图 -->
@@ -205,10 +227,10 @@
         <template v-else>
           <div :class="viewMode === 'grid' ? 'card-grid' : 'card-list'">
             <div v-for="p in pagedResults" :key="p.id" class="building-result">
-              <PropertyCard entity="building" :property="p" :commute="commuteMap[p.id]" :show-similarity="false" />
+              <PropertyCard entity="building" :link-query="detailStay" :property="p" :commute="commuteMap[p.id]" :show-similarity="false" />
             </div>
           </div>
-          <div v-if="searchResults.length > pageSize" class="pag">
+          <div v-if="filteredAndSortedResults.length > pageSize" class="pag">
             <el-pagination
               v-model:current-page="currentPage" :page-size="pageSize"
               :total="filteredAndSortedResults.length" layout="prev, pager, next" background small
@@ -245,7 +267,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, defineAsyncComponent, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { School, Location, Loading, ChatDotRound, ShoppingCart } from '@element-plus/icons-vue'
+import { Operation, Location, Loading, ChatDotRound, ShoppingCart } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import { usePropertyStore } from '@/stores/property'
@@ -253,7 +275,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import { useAgentChatStore } from '@/stores/agentChat'
 import { storeToRefs } from 'pinia'
-interface CommuteInfo { dist_km: number; walk_min: number; bike_min: number; drive_min: number; transit_min: number }
+interface CommuteInfo { is_estimated?: boolean; dist_km: number; walk_min: number; bike_min: number; drive_min: number; transit_min: number }
 import PropertyCard from '@/components/PropertyCard.vue'
 import type { PropertySearchParams, PropertyType } from '@/types/property'
 import type { AgentFilterField, AgentFilters, AgentRecommendation, AgentSearchWorkspace } from '@/types/agent'
@@ -261,6 +283,7 @@ import { commuteService } from '@/services/commute'
 import api from '@/services/api'
 import { universityService, type UniversityOption } from '@/services/university'
 import { countryToCurrency, formatPrice } from '@/data/currency'
+import { stayQuery } from '@/utils/stayQuery'
 import { saveRecentHousingSearch } from '@/utils/recentHousingSearch'
 import {
   filterBuildingsByAgentRecommendations,
@@ -303,6 +326,13 @@ const uniLat = ref<number | null>(null)
 const uniLng = ref<number | null>(null)
 const uniRadius = ref<number>(5)
 
+const filtersOpen = ref(false)
+const searchError = ref('')
+const schoolCountry = ref('')
+const schoolCity = ref('')
+const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+const currencies = ['GBP', 'USD', 'SGD', 'AUD', 'CAD', 'HKD', 'CNY', 'EUR', 'JPY', 'KRW', 'NZD']
+let schoolRequest = 0
 const selectedUniId = ref<number | null>(null)
 const schoolOptions = ref<UniversityOption[]>([])
 const schoolLoading = ref(false)
@@ -317,26 +347,60 @@ async function searchSchools(q: string) {
   finally { schoolLoading.value = false }
 }
 
-function onSchoolSelect(schoolId: number | null) {
-  if (!schoolId) {
-    uniId.value = null; uniName.value = ''; uniLat.value = null; uniLng.value = null; searchMode.value = 'city'
-  } else {
-    const s = schoolOptions.value.find((university) => university.id === schoolId)
-    if (s) {
-      uniId.value = s.id; uniName.value = s.name_cn || s.name
-      uniLat.value = s.latitude ?? null; uniLng.value = s.longitude ?? null
-      searchMode.value = 'uni'
-      saveRecentHousingSearch({
-        kind: 'school', schoolId: s.id, schoolName: uniName.value,
-        latitude: s.latitude ?? undefined, longitude: s.longitude ?? undefined,
-        city: s.city ?? undefined, country: s.country ?? undefined, radiusKm: uniRadius.value,
-      })
-    }
+function selectSchool(s: UniversityOption) {
+  uniId.value = s.id
+  uniName.value = s.name_cn || s.name
+  schoolCity.value = s.city || ''
+  schoolCountry.value = normalizeCountry(s.country) || ''
+  uniLat.value = s.latitude ?? null
+  uniLng.value = s.longitude ?? null
+  searchMode.value = 'uni'
+  if (uniLat.value == null || uniLng.value == null) return
+  saveRecentHousingSearch({
+    kind: 'school', schoolId: s.id, schoolName: uniName.value,
+    latitude: uniLat.value, longitude: uniLng.value,
+    city: s.city ?? undefined, country: s.country ?? undefined, radiusKm: uniRadius.value,
+  })
+}
+
+async function locateSchool(id: number) {
+  const request = ++schoolRequest
+  searchMode.value = 'uni'
+  uniId.value = id
+  uniLat.value = null
+  uniLng.value = null
+  propertyStore.clearSearch()
+  loading.value = true
+  try {
+    const school = await universityService.byId(id)
+    if (school && request === schoolRequest) selectSchool(school)
+  } catch {
+    // 保留选校状态并展示重试入口，禁止无半径查询。
+  } finally {
+    if (request === schoolRequest) loading.value = false
   }
-  doSearch()
+  return request === schoolRequest
+}
+
+async function retrySchool() {
+  if (uniId.value && await locateSchool(uniId.value)) await doSearch()
+}
+
+function onSchoolSelect(id: number | null) {
+  if (!id) return clearSchool()
+  const school = schoolOptions.value.find((item) => item.id === id)
+  if (!school) return
+  schoolRequest++
+  filters.q = ''
+  conversationLocation.value = null
+  selectSchool(school)
+  manualSearch('institution')
 }
 
 function resetSchoolSelection() {
+  schoolRequest++
+  schoolCity.value = ''
+  schoolCountry.value = ''
   schoolId.value = null; schoolName.value = ''
   uniId.value = null; uniName.value = ''; uniLat.value = null; uniLng.value = null
   selectedUniId.value = null; schoolOptions.value = []; searchMode.value = 'city'
@@ -344,7 +408,9 @@ function resetSchoolSelection() {
 
 function clearSchool() {
   resetSchoolSelection()
-  doSearch()
+  filters.q = ''
+  conversationLocation.value = null
+  manualSearch('institution')
 }
 const viewMode = ref<'grid' | 'map'>('grid')
 /** 是否来自 Agent 推荐（显示 AI 推荐横幅） */
@@ -393,7 +459,13 @@ function scrollToList(propertyId: number) {
 async function initMap() {
   if (!mapContainer.value || mapReady.value) return
   const ok = await loadGoogleMaps()
-  if (!ok) return
+  if (!ok || !mapContainer.value) {
+    if (!ok) {
+      viewMode.value = 'grid'
+      ElMessage.info('地图服务暂不可用，已切换到列表')
+    }
+    return
+  }
   const google = (window as any).google
   mapInstance = new google.maps.Map(mapContainer.value, {
     zoom: 12,
@@ -439,6 +511,7 @@ function renderMarkers() {
   }
 
   for (const p of filteredAndSortedResults.value) {
+    if (p.latitude == null || p.longitude == null) continue
     const lat = Number((p as any).latitude)
     const lng = Number((p as any).longitude)
     if (isNaN(lat) || isNaN(lng)) continue
@@ -458,7 +531,7 @@ function renderMarkers() {
     const currency = (p as any).currency || countryToCurrency(country)
     const content = `<div style="max-width:200px;font-size:13px">
       <strong>${escapeMapText(name)}</strong><br/>
-      ${escapeMapText(formatPrice(rent, currency, country))}/月起
+      ${escapeMapText(formatPrice(rent, currency, country))}${p.rent_period === 'weekly' ? '/周起' : p.rent_period === 'monthly' ? '/月起' : ' · 周期待确认'}
     </div>`
 
     marker.addListener('click', () => {
@@ -512,17 +585,13 @@ function destroyMap() {
   mapReady.value = false
 }
 
-// 监听 viewMode 切换到 map 时初始化地图
+watch(mapContainer, (element) => {
+  if (!element) destroyMap()
+  else if (viewMode.value === 'map') void initMap()
+})
+// 切回列表时释放地图资源
 watch(viewMode, (mode) => {
-  if (mode === 'map') {
-    nextTick(() => {
-      initMap()
-      nextTick(() => renderMarkers())
-    })
-  } else {
-    destroyMap()
-  }
-  void persistSearchWorkspace()
+  if (mode !== 'map') destroyMap()
 })
 
 // ── 通用 ──
@@ -548,8 +617,41 @@ const countryOptions = [
   { label: '中国香港', value: 'HK' },
 ]
 
+const needsPriceBasis = computed(() =>
+  (filters.price_min != null || filters.price_max != null || sortBy.value.startsWith('price_')) &&
+  (!filters.currency || !filters.rent_period),
+)
+const locationProblem = computed(() => {
+  if (conversationFilters.value.institution && !conversationLocation.value) return '无法定位对话中的学校，请清除后重新选择'
+  if (['uni', 'school'].includes(searchMode.value) && (uniLat.value == null || uniLng.value == null)) {
+    return '学校坐标暂不可用，已暂停搜索。请重试或重新选择学校'
+  }
+  return ''
+})
+const heading = computed(() => {
+  const name = conversationLocation.value?.name || uniName.value || schoolName.value
+  if (name) return name + ' 附近的房源'
+  return [filters.city, filters.district].filter(Boolean).join(' · ') || '探索可租公寓'
+})
+const summary = computed(() => {
+  if (locationProblem.value) return '暂未应用距离筛选'
+  return [
+    conversationLocation.value ? conversationRadiusKm.value + ' 公里内' : uniLat.value != null ? uniRadius.value + ' 公里内' : '',
+    filters.currency, filters.rent_period === 'weekly' ? '周租' : filters.rent_period === 'monthly' ? '月租' : '',
+    filters.price_max != null ? '最高 ' + filters.price_max : '',
+    filters.move_in_date ? filters.move_in_date + ' 入住' : '',
+    filters.lease_months ? filters.lease_months + ' 个月' : '',
+    roomTypeOptions.find(o => o.value === filters.property_type)?.label,
+  ].filter(Boolean).join(' · ') || '按校区、预算和入住计划缩小范围'
+})
+
 const agentFilters = computed<AgentFilters>(() => {
   const result: AgentFilters = {
+    rent_period: filters.rent_period,
+    currency: filters.currency,
+    available_from: filters.move_in_date?.replace(/-/g, '') || undefined,
+    min_lease_months: filters.lease_months,
+    max_lease_months: filters.lease_months,
     country: filters.country,
     city: filters.city,
     district: filters.district,
@@ -607,7 +709,8 @@ const agentSyncedFilterChips = computed(() => {
   if (current.country) chips.push(countryOptions.find((item) => item.value === current.country)?.label || current.country)
   if (current.city) chips.push(current.city)
   if (current.district) chips.push(current.district)
-  const currency = countryToCurrency(current.country)
+  if (current.rent_period) chips.push(current.rent_period === 'weekly' ? '周租' : '月租')
+  const currency = current.currency || countryToCurrency(current.country)
   if (current.price_min != null) chips.push(`最低 ${formatPrice(current.price_min, currency, current.country)}`)
   if (current.price_max != null) chips.push(`最高 ${formatPrice(current.price_max, currency, current.country)}`)
   if (current.property_type) chips.push(roomTypeOptions.find((item) => item.value === current.property_type)?.label || String(current.property_type))
@@ -617,13 +720,13 @@ const agentSyncedFilterChips = computed(() => {
 })
 
 const activeFilterCount = computed(() => {
-  let n = 0
+  let n = [filters.currency, filters.rent_period, filters.move_in_date, filters.lease_months, uniId.value].filter(Boolean).length
   if (filters.country) n++
   if (filters.city) n++
   if (filters.district) n++
   if (filters.institute_id) n++
   if (filters.property_type) n++
-  if (filters.price_min || filters.price_max) n++
+  if (filters.price_min != null || filters.price_max != null) n++
   if (filters.amenities?.length) n += filters.amenities.length
   return n
 })
@@ -663,10 +766,12 @@ const commuteMap = ref<Record<number, CommuteInfo>>({})
 const commuteLoading = ref(false)
 
 /** 异步获取真实通勤时间（API → Haversine 兜底） */
+let commuteRequest = 0
 async function fetchCommuteTimes() {
+  commuteRequest++
   // 大学模式：用 uniLat/Lng 作为起点
   if (searchMode.value === 'uni' && uniLat.value != null && uniLng.value != null) {
-    const origin = { lat: uniLat.value, lng: uniLng.value, country: 'SG', city: 'Singapore' }
+    const origin = { lat: uniLat.value, lng: uniLng.value, country: schoolCountry.value, city: schoolCity.value }
     await _calcCommute(origin)
     return
   }
@@ -680,7 +785,8 @@ async function fetchCommuteTimes() {
 }
 
 async function _calcCommute(origin: { lat: number; lng: number; country: string; city: string }) {
-  // collect destinations...
+  const request = commuteRequest
+  commuteMap.value = {}
 
   // 收集有坐标的房源
   const destinations: { id: number; lat: number; lng: number }[] = []
@@ -709,14 +815,15 @@ async function _calcCommute(origin: { lat: number; lng: number; country: string;
       origin_lat: origin.lat,
       origin_lng: origin.lng,
       destinations: destinations.slice(0, 30),
-      country: origin.country,
-      city: origin.city,
+      country: origin.country || undefined,
+      city: origin.city || undefined,
     })
     // 用 API 结果更新
     const apiMap: Record<number, CommuteInfo> = {}
     for (const item of resp.results) {
       const id = typeof item.dest_id === 'string' ? Number(item.dest_id) : item.dest_id
       apiMap[id] = {
+        is_estimated: resp.source !== 'api' || item.source === 'haversine_fallback',
         dist_km: item.dist_km,
         walk_min: item.walk_min,
         bike_min: item.bike_min,
@@ -724,12 +831,12 @@ async function _calcCommute(origin: { lat: number; lng: number; country: string;
         transit_min: item.transit_min,
       }
     }
-    commuteMap.value = apiMap
+    if (request === commuteRequest) commuteMap.value = { ...fallbackMap, ...apiMap }
   } catch {
     // API 失败，保持 Haversine 兜底值（已在上方赋值）
     console.debug('通勤 API 调用失败，使用 Haversine 估算')
   } finally {
-    commuteLoading.value = false
+    if (request === commuteRequest) commuteLoading.value = false
   }
 }
 
@@ -743,20 +850,7 @@ watch(commuteMap, () => {
   currentPage.value = 1
 })
 
-/** 传递给详情页的 school query 参数 */
-const schoolLinkQuery = computed(() => {
-  if (searchMode.value !== 'school' || !schoolId.value) return {} as Record<string, string>
-  const school = SCHOOL_INFO[schoolId.value]
-  if (!school) return {} as Record<string, string>
-  return {
-    school_id: String(schoolId.value),
-    school_lat: String(school.lat),
-    school_lng: String(school.lng),
-    school_name: school.name,
-    school_country: school.country,
-    school_city: school.city,
-  } as Record<string, string>
-})
+const detailStay = computed(() => stayQuery(filters.move_in_date, filters.lease_months))
 
 // ── 选项数据 ──
 // ── 筛选选项（对应 DB 真实字段）──
@@ -788,7 +882,7 @@ function toggleAmenity(amenity: string, checked: boolean) {
   } else {
     filters.amenities = filters.amenities.filter(a => a !== amenity)
   }
-  doSearch()
+  manualSearch('amenities')
 }
 
 /** 便利设施 → 公寓级 (institutes.amenities)，不涉及户型内设施 */
@@ -901,11 +995,6 @@ watch(filteredAndSortedResults, (results) => {
 })
 
 function toggleAgent() {
-  if (!authStore.isLoggedIn) {
-    ElMessage.warning('登录后即可使用 AI 租房管家')
-    void router.push({ name: 'login', query: { redirect: route.fullPath } })
-    return
-  }
   agentOpen.value = !agentOpen.value
 }
 
@@ -995,7 +1084,7 @@ async function resolveConversationInstitution(institution: string) {
       .filter(Boolean)
       .map((item) => String(item).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, ''))
     return names.some((item) => item.includes(normalized) || normalized.includes(item))
-  }) || schoolOptions.value[0]
+  }) || (schoolOptions.value.length === 1 ? schoolOptions.value[0] : undefined)
 
   if (matched?.latitude != null && matched?.longitude != null) {
     return {
@@ -1016,7 +1105,7 @@ async function resolveConversationInstitution(institution: string) {
       }
     }
   } catch {
-    ElMessage.warning(`暂时无法定位「${name}」，已保留其他筛选条件`)
+    ElMessage.warning(`无法定位「${name}」，请重新选择学校`)
   }
   return null
 }
@@ -1036,6 +1125,10 @@ async function applyAgentFilterPatch(
   const next: AgentFilters = { ...conversationFilters.value }
   const cleared = new Set<AgentFilterField>(clearedFilters)
   for (const field of cleared) delete next[field]
+  if (cleared.has('rent_period')) filters.rent_period = undefined
+  if (cleared.has('currency')) filters.currency = undefined
+  if (cleared.has('available_from')) filters.move_in_date = undefined
+  if (cleared.has('min_lease_months') || cleared.has('max_lease_months')) filters.lease_months = undefined
   if (cleared.has('country')) filters.country = undefined
   if (cleared.has('city')) filters.city = undefined
   if (cleared.has('district')) filters.district = undefined
@@ -1046,9 +1139,26 @@ async function applyAgentFilterPatch(
     filters.property_type = undefined
   }
   if (cleared.has('amenities')) filters.amenities = undefined
-  if (cleared.has('institution')) conversationLocation.value = null
+  if (cleared.has('institution')) {
+    conversationLocation.value = null
+    resetSchoolSelection()
+  }
   if (cleared.has('commute_minutes')) conversationRadiusKm.value = 5
 
+  if (patch.rent_period === 'weekly' || patch.rent_period === 'monthly') filters.rent_period = patch.rent_period
+  if (typeof patch.currency === 'string' && /^[a-z]{3}$/i.test(patch.currency)) filters.currency = patch.currency.toUpperCase()
+  if (typeof patch.available_from === 'string') {
+    const date = patch.available_from.replace(/-/g, '')
+    if (/^[0-9]{8}$/.test(date)) filters.move_in_date = date.slice(0, 4) + '-' + date.slice(4, 6) + '-' + date.slice(6)
+    else if (/^[0-9]{6}$/.test(date)) {
+      // 只有月份时以月末初筛，不把月初误当成学生指定的日期。
+      const end = new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(4)), 0))
+      filters.move_in_date = end.toISOString().slice(0, 10)
+    }
+  }
+  if ('min_lease_months' in patch || 'max_lease_months' in patch) {
+    filters.lease_months = patchNumber(patch.max_lease_months) ?? patchNumber(patch.min_lease_months)
+  }
   if ('country' in patch) next.country = normalizeCountry(patch.country)
   if ('city' in patch) next.city = typeof patch.city === 'string' ? patch.city.trim() || undefined : undefined
   if ('district' in patch) next.district = typeof patch.district === 'string' ? patch.district.trim() || undefined : undefined
@@ -1082,9 +1192,20 @@ async function applyAgentFilterPatch(
   if ('institution' in patch) {
     const institution = typeof patch.institution === 'string' ? patch.institution.trim() : ''
     next.institution = institution || undefined
+    resetSchoolSelection()
     conversationLocation.value = institution
       ? await resolveConversationInstitution(institution)
       : null
+    if (conversationLocation.value) {
+      const target = conversationLocation.value
+      searchMode.value = 'uni'
+      uniName.value = target.name
+      uniLat.value = target.lat
+      uniLng.value = target.lng
+      schoolCountry.value = target.country || ''
+      schoolCity.value = next.city || ''
+      uniRadius.value = conversationRadiusKm.value
+    }
     if (conversationLocation.value?.country && !('country' in patch)) {
       next.country = conversationLocation.value.country
     }
@@ -1095,6 +1216,7 @@ async function applyAgentFilterPatch(
     next.commute_minutes = commuteMinutes
     if (commuteMinutes != null) {
       conversationRadiusKm.value = Math.max(1, Math.min(20, Math.round(commuteMinutes / 3)))
+      if (conversationLocation.value) uniRadius.value = conversationRadiusKm.value
     }
   }
   if ('commute_mode' in patch) next.commute_mode = typeof patch.commute_mode === 'string' ? patch.commute_mode : undefined
@@ -1118,6 +1240,7 @@ function showAgentRecommendations(
   fromAgent.value = true
   agentContext.value = { filters: { ...effectiveAgentFilters.value }, total: latestRecommendationCount.value }
   currentPage.value = 1
+  void doSearch()
 }
 
 /** 新建或切换对话时，只清除对话提取条件，保留左侧人工筛选。 */
@@ -1175,6 +1298,8 @@ function buildSearchWorkspace(): AgentSearchWorkspace {
     search_id: activeSearchId,
     route_query: currentRouteQuery(),
     manual_filters: compactRecord({
+      currency: filters.currency, rent_period: filters.rent_period,
+      move_in_date: filters.move_in_date, lease_months: filters.lease_months,
       q: filters.q,
       country: filters.country,
       city: filters.city,
@@ -1195,6 +1320,7 @@ function buildSearchWorkspace(): AgentSearchWorkspace {
       uni_lat: uniLat.value,
       uni_lng: uniLng.value,
       uni_radius: uniRadius.value,
+      school_city: schoolCity.value, school_country: schoolCountry.value,
       selected_uni_id: selectedUniId.value,
       sort_by: sortBy.value,
       view_mode: viewMode.value,
@@ -1220,6 +1346,12 @@ async function persistSearchWorkspace(): Promise<void> {
 }
 
 function resetSearchWorkspaceState(): void {
+  resetSchoolSelection()
+  filters.currency = undefined
+  filters.rent_period = undefined
+  filters.move_in_date = undefined
+  filters.lease_months = undefined
+  filters.bedrooms = undefined
   filters.q = ''
   filters.country = undefined
   filters.city = undefined
@@ -1261,6 +1393,10 @@ async function hydrateSearchWorkspace(
   lastHandledSearchId = workspace.search_id
 
   const manual = workspace.manual_filters
+  filters.currency = typeof manual.currency === 'string' ? manual.currency : undefined
+  filters.rent_period = manual.rent_period === 'weekly' || manual.rent_period === 'monthly' ? manual.rent_period : undefined
+  filters.move_in_date = typeof manual.move_in_date === 'string' ? manual.move_in_date : undefined
+  filters.lease_months = typeof manual.lease_months === 'number' ? manual.lease_months : undefined
   filters.q = typeof manual.q === 'string' ? manual.q : ''
   filters.country = typeof manual.country === 'string' ? manual.country : undefined
   filters.city = typeof manual.city === 'string' ? manual.city : undefined
@@ -1277,6 +1413,8 @@ async function hydrateSearchWorkspace(
     : undefined
 
   const ui = workspace.ui_state
+  schoolCity.value = typeof ui.school_city === 'string' ? ui.school_city : ''
+  schoolCountry.value = typeof ui.school_country === 'string' ? ui.school_country : ''
   if (['city', 'school', 'uni', 'agent'].includes(String(ui.search_mode))) {
     searchMode.value = ui.search_mode as typeof searchMode.value
   }
@@ -1296,7 +1434,7 @@ async function hydrateSearchWorkspace(
 
   await applyAgentFilterPatch(conversation, false)
   agentFilterSynced.value = Object.keys(conversation).length > 0
-  agentOpen.value = true
+  agentOpen.value = false
   restoringWorkspace = false
 }
 
@@ -1312,9 +1450,44 @@ async function openFullPageAi(): Promise<void> {
 }
 
 // ── 搜索 ──
+async function openBudgetFilters() {
+  filtersOpen.value = window.matchMedia('(max-width: 900px)').matches
+  await nextTick()
+  document.querySelector<HTMLSelectElement>('.filter-pair select')?.focus()
+}
+
+// 用户主动调整条件时，撤销该字段的旧对话约束，避免新旧条件冲突。
+function manualSearch(...fields: AgentFilterField[]) {
+  const current = agentFilters.value
+  const cleared = new Set(pendingAgentClearedFilters.value)
+  for (const field of fields) {
+    delete conversationFilters.value[field]
+    if (current[field] == null || current[field] === '') cleared.add(field)
+    else cleared.delete(field)
+  }
+  pendingAgentClearedFilters.value = [...cleared]
+  agentResultRecommendations.value = null
+  void doSearch()
+}
+
+let searchRevision = 0
 async function doSearch() {
+  const revision = ++searchRevision
   currentPage.value = 1
-  const p: PropertySearchParams = {}
+  searchError.value = ''
+  if (needsPriceBasis.value) {
+    searchError.value = '请在筛选中选择币种和计价周期，避免混合比较周租与月租'
+    propertyStore.clearSearch()
+    return
+  }
+  if (locationProblem.value) {
+    propertyStore.clearSearch()
+    return
+  }
+  const p: PropertySearchParams = {
+    currency: filters.currency, rent_period: filters.rent_period,
+    move_in_date: filters.move_in_date || undefined, lease_months: filters.lease_months,
+  }
   const effective = effectiveAgentFilters.value
 
   if (agentResultRecommendations.value !== null) {
@@ -1323,20 +1496,16 @@ async function doSearch() {
         .map((recommendation) => Number(recommendation.property?.institute_id))
         .filter((id) => Number.isInteger(id) && id > 0),
     )]
-    void persistSearchWorkspace()
     if (!instituteIds.length) {
-      searchResults.value = []
+      propertyStore.clearSearch()
       return
     }
-    await propertyStore.fetchSearch({
-      institute_ids: instituteIds,
-      limit: instituteIds.length,
-    })
-    return
+    p.institute_ids = instituteIds
+    p.limit = instituteIds.length
   }
 
   if (hasManualConversationConflict.value) {
-    searchResults.value = []
+    propertyStore.clearSearch()
     void persistSearchWorkspace()
     return
   }
@@ -1348,16 +1517,18 @@ async function doSearch() {
 
   if (filters.q) p.q = filters.q
   // 文字搜索→geocode→自动切换为学校模式
-  if (filters.q && !uniLat.value) {
+  if (filters.q && uniLat.value == null && !conversationLocation.value) {
     try {
       const geo = await import('@/services/property').then(m => m.propertyService.geocodeAddress(filters.q!))
-      if (geo.latitude && geo.longitude) {
+      if (revision !== searchRevision) return
+      if (Number.isFinite(geo.latitude) && Number.isFinite(geo.longitude)) {
         uniLat.value = geo.latitude; uniLng.value = geo.longitude
         uniName.value = geo.formatted_address || (geo.city ? geo.city + ' · ' + (geo.district || '') : filters.q)
         searchMode.value = 'uni'
       }
     } catch { /* ignore */ }
   }
+  if (revision !== searchRevision) return
   if (effective.price_min != null) p.price_min = effective.price_min
   if (effective.price_max != null) p.price_max = effective.price_max
   if (effective.property_type) p.property_type = effective.property_type as PropertyType
@@ -1380,24 +1551,17 @@ async function doSearch() {
 
   // limit 由后端默认值控制；结果始终是 main 的 Building 聚合卡片。
   void persistSearchWorkspace()
-  await propertyStore.fetchSearch(p)
+  try {
+    await propertyStore.fetchSearch(p)
+  } catch {
+    if (revision === searchRevision) searchError.value = '房源加载失败，请检查网络后重试'
+  }
 }
 
 /** 半径变更 → 重新搜索 */
 function onRadiusChange() {
-  // 更新 URL 并重新搜索
-  if (uniId.value) {
-    router.replace({
-      path: '/search',
-      query: {
-        ...route.query,
-        uni_id: String(uniId.value),
-        radius: String(uniRadius.value),
-        uni_name: uniName.value,
-      }
-    })
-  }
-  doSearch()
+  if (conversationLocation.value) conversationRadiusKm.value = uniRadius.value
+  manualSearch('commute_minutes')
 }
 
 /** 通勤筛选变更（纯客户端筛选，不需要重新请求后端） */
@@ -1417,17 +1581,13 @@ function onSortChange() {
 }
 
 function resetFilters() {
-  filters.q = ''; filters.country = undefined; filters.city = undefined; filters.district = undefined; filters.price_min = undefined
-  filters.price_max = undefined; filters.property_type = undefined
-  filters.institute_id = undefined; filters.amenities = undefined
-  schoolId.value = null; schoolName.value = ''; searchMode.value = 'city'
-  uniId.value = null; uniName.value = ''; uniLat.value = null; uniLng.value = null; selectedUniId.value = null
-  sortBy.value = 'default'
-  agentResultRecommendations.value = null
-  fromAgent.value = false
-  agentContext.value = null
-  latestRecommendationCount.value = 0
-  doSearch()
+  resetSearchWorkspaceState()
+  filtersOpen.value = false
+  if (Object.keys(route.query).length) {
+    void router.replace({ name: 'search' })
+  } else {
+    void doSearch()
+  }
 }
 
 /** 一次普通搜索绑定一个空会话，但不会把搜索文字发送给 AI。 */
@@ -1443,6 +1603,7 @@ async function prepareNormalSearch(searchId: string): Promise<boolean> {
     const restored = hasAgentIdentity
       ? await agentChatStore.findAndRestoreSearchWorkspace(searchId)
       : null
+    if (lastHandledSearchId !== searchId) return false
     if (restored) {
       await hydrateSearchWorkspace(restored.workspace, restored.conversation_filters)
       return true
@@ -1450,13 +1611,24 @@ async function prepareNormalSearch(searchId: string): Promise<boolean> {
 
     // 只有后端确认该 search_id 从未绑定时，才把它视为真正的新搜索。
     resetSearchWorkspaceState()
-    activeSearchId = searchId
-    await agentChatStore.prepareForSearch()
-    agentOpen.value = true
+    // 新会话在后台创建，不阻塞普通选校。只有绑定成功后才保存筛选。
+    activeSearchId = ''
+    void agentChatStore.prepareForSearch().then(() => {
+      if (lastHandledSearchId !== searchId) return
+      activeSearchId = searchId
+      void persistSearchWorkspace()
+    }).catch(() => {
+      if (lastHandledSearchId === searchId) ElMessage.info('AI 会话暂不可用，普通搜索仍可使用')
+    })
+    agentOpen.value = false
     return false
   } catch {
-    ElMessage.error('原搜索对话恢复失败，请稍后重试')
-    throw new Error('搜索工作区恢复失败')
+    if (lastHandledSearchId !== searchId) return false
+    resetSearchWorkspaceState()
+    activeSearchId = ''
+    agentOpen.value = false
+    ElMessage.info('AI 会话暂不可用，已保留普通搜索')
+    return false
   }
 }
 
@@ -1464,6 +1636,13 @@ async function prepareNormalSearch(searchId: string): Promise<boolean> {
 async function initFromRoute() {
   const q = route.query
   let restoredWorkspace = false
+  propertyStore.clearSearch()
+  searchRevision++
+  if (typeof q.search_id !== 'string') {
+    activeSearchId = ''
+    lastHandledSearchId = ''
+    resetSearchWorkspaceState()
+  }
 
   if (typeof q.search_id === 'string') {
     try {
@@ -1473,7 +1652,9 @@ async function initFromRoute() {
     }
   }
 
+  if (route.query !== q) return
   if (restoredWorkspace) {
+    if (uniId.value && (uniLat.value == null || uniLng.value == null)) await locateSchool(uniId.value)
     await doSearch()
     return
   }
@@ -1494,31 +1675,15 @@ async function initFromRoute() {
   }
 
   // 大学近距搜索
-  if (q.uni_id) {
+  if (q.uni_id != null) {
     uniId.value = Number(q.uni_id)
     uniName.value = (q.uni_name as string) || ''
-    uniRadius.value = Number(q.radius) || 5
+    uniRadius.value = Math.min(20, Math.max(1, Number(q.radius) || 5))
     searchMode.value = 'uni'
     filters.district = undefined
     filters.institute_id = undefined
 
-    // 从 API 获取大学坐标
-    try {
-      const unis = await universityService.search('', 50)
-      const found = unis.find((university) => university.id === uniId.value)
-      if (found?.latitude && found?.longitude) {
-        uniLat.value = found.latitude
-        uniLng.value = found.longitude
-        uniName.value = found.name_cn || found.name || uniName.value
-      }
-      if (found) {
-        saveRecentHousingSearch({
-          kind: 'school', schoolId: found.id, schoolName: found.name_cn || found.name,
-          latitude: found.latitude ?? undefined, longitude: found.longitude ?? undefined,
-          radiusKm: uniRadius.value, city: found.city ?? undefined, country: found.country ?? undefined,
-        })
-      }
-    } catch { /* fallback: use hardcoded */ }
+    if (!await locateSchool(uniId.value)) return
   } else if (q.school_id) {
     const routeSchoolId = Number(q.school_id)
     const school = Number.isInteger(routeSchoolId) && routeSchoolId > 0
@@ -1558,6 +1723,10 @@ async function initFromRoute() {
     searchMode.value = 'city'; filters.district = q.district as string
     filters.institute_id = undefined; schoolName.value = ''
   }
+  if (q.rent_period === 'weekly' || q.rent_period === 'monthly') filters.rent_period = q.rent_period
+  if (typeof q.currency === 'string' && currencies.includes(q.currency)) filters.currency = q.currency
+  if (typeof q.move_in_date === 'string') filters.move_in_date = q.move_in_date
+  if (q.lease_months) filters.lease_months = Number(q.lease_months) || undefined
   if (q.country) filters.country = normalizeCountry(q.country)
   if (q.city) filters.city = q.city as string
   if (q.district) {
@@ -1583,6 +1752,8 @@ onMounted(async () => {
   await initFromRoute()
 })
 onUnmounted(() => {
+  lastHandledSearchId = ''
+  schoolRequest++
   void persistSearchWorkspace()
   destroyMap()
 })
@@ -1597,18 +1768,18 @@ watch(() => route.query, () => { void initFromRoute() })
   display: flex; flex-direction: column; overflow: hidden;
 }
 
-/* ── Banner ── */
-.school-banner {
-  display: flex; align-items: center; gap: 12px; padding: 16px 20px;
-  background: var(--bg-white); border: 1px solid var(--border);
-  border-radius: var(--radius); margin-bottom: 16px;
-}
-.school-banner h1 { font-size: 20px; font-weight: 700; color: var(--text-primary); margin: 0; }
-.uni-banner { flex-wrap: wrap; gap: 8px; }
-.radius-slider { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.radius-label { font-size: 12px; color: var(--text-muted); }
-.radius-value { font-size: 13px; font-weight: 600; color: var(--primary); min-width: 36px; }
-
+/* 小屏优先展示结果，筛选抽屉使用独立滚动区域。 */
+.search-heading { display:flex; gap:12px; align-items:center; justify-content:space-between; margin:2px 0 18px; flex-shrink:0 }
+.search-title { min-width:0 }
+.search-title h1 { font-size:25px; font-weight:750; color:#143f38; line-height:1.35; margin:0; overflow-wrap:anywhere }
+.search-title p { color:#607870; font-size:13px; margin:5px 0 0; line-height:1.55 }
+.mobile-filters,.filter-backdrop { display:none }
+.filter-pair { display:grid; grid-template-columns:1fr 1fr; gap:8px }
+.filter-pair select,.move-date { min-width:0; width:100%; border:1px solid #cfddd7; border-radius:8px; padding:7px; margin-bottom:9px; background:#fff; color:#234b42; font:inherit; font-size:13px; height:36px }
+.filter-block .price-basis { color:#895718; margin:0 0 7px }
+.filter-block small { display:block; margin-top:8px; color:#526d65; line-height:1.5 }
+.filter-block :deep(.el-input-number) { min-width:0 }
+.filter-block :deep(.el-input-number .el-input__inner) { padding:0 }
 /* Agent 推荐横幅 */
 .agent-banner {
   border-color: var(--el-color-primary-light-5, #b3d8ff);
@@ -1623,14 +1794,16 @@ watch(() => route.query, () => { void initFromRoute() })
 
 /* ── Sidebar ── */
 .filter-sidebar {
-  width: 250px; flex-shrink: 0;
+  width: 278px; flex-shrink: 0;
   background: var(--bg-white);
   border: 1px solid var(--border); border-radius: var(--radius);
   padding: 16px;
   display: flex; flex-direction: column;
   overflow-x: hidden;
   overflow-y: auto; /* 筛选栏内部滚动 */
+  overscroll-behavior: contain; scrollbar-width:thin;
 }
+.filter-sidebar > * { flex-shrink:0 }
 .sidebar-title-row {
   display: flex; justify-content: space-between; align-items: center;
   margin-bottom: 14px; padding-bottom: 10px;
@@ -1716,20 +1889,20 @@ watch(() => route.query, () => { void initFromRoute() })
 
 /* ── Results ── */
 .results-area {
-  flex: 1; min-width: 0;
+  flex: 1; min-width: 0; min-height:0;
   display: flex; flex-direction: column;
-  overflow-y: auto;
+  overflow-y: auto; scrollbar-width:thin;
   overflow-x: hidden;
   padding-bottom: 60px;
 }
 .results-area.map-layout { overflow-y: hidden; } /* 地图模式由 map-body 控制滚动 */
 .results-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; padding: 0 4px; flex-shrink: 0; }
 .results-heading { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.results-count { font-size: 14px; color: var(--text-secondary); }
-.results-hierarchy-note { color: #909399; font-size: 11px; }
+.results-count { font-size: 16px; color:#143f38; font-weight:600 }
+.results-hierarchy-note { color: #63756e; font-size: 12px; }
 .results-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .loading-wrap { display: flex; flex-direction: column; align-items: center; padding: 60px; color: var(--text-muted); gap: 10px; }
-.card-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.card-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr)); gap:18px; flex-shrink:0 }
 .card-list { display: flex; flex-direction: column; gap: 14px; }
 .pag { display: flex; justify-content: center; margin-top: 24px; padding-bottom: 30px; flex-shrink: 0; }
 
@@ -1816,7 +1989,7 @@ watch(() => route.query, () => { void initFromRoute() })
 }
 .agent-backdrop { display: none; }
 
-@media (max-width: 1200px) { .card-grid { grid-template-columns: repeat(2, 1fr); } }
+
 @media (max-width: 1150px) {
   .agent-dock {
     position: fixed; z-index: 30; top: 74px; right: 12px; bottom: 12px;
@@ -1828,12 +2001,22 @@ watch(() => route.query, () => { void initFromRoute() })
   }
 }
 @media (max-width: 900px) {
-  .search-layout { flex-direction: column; }
-  .filter-sidebar { width: 100%; position: static; max-height: none; }
-  .card-grid { grid-template-columns: 1fr; }
-  .results-top { align-items: flex-start; flex-direction: column; }
+  .search-page { padding:0; min-width:0 }
+  .search-heading { margin:4px 0 16px }
+  .search-title h1 { font-size:20px }
+  .search-title p { font-size:12px }
+  .mobile-filters { display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:0 14px; min-height:38px; flex-shrink:0; font:inherit; font-size:14px; font-weight:600; border:0; border-radius:12px; cursor:pointer; color:white; background:#087768 }
+  .filter-sidebar { display:none }
+  .filter-sidebar.expanded { display:flex; position:fixed; z-index:1010; inset:0 0 0 auto; width:min(380px,94vw); border-radius:16px 0 0 16px; padding:0 18px 32px }
+  .sidebar-title-row { position:sticky; top:0; z-index:12; background:white; padding:14px 0; gap:8px }
+  .sidebar-title-row .sidebar-title { margin-right:auto }
+  .filter-backdrop { display:block; position:fixed; inset:0; z-index:1009; border:0; background:rgba(14,43,35,.32) }
+  .results-top { padding:0; margin-bottom:12px; gap:6px; flex-wrap:wrap }
+  .results-count { font-size:14px }
+  .results-actions :deep(.el-button) { margin:0; height:32px; padding:0 9px; border-radius:9px }
+  .results-hierarchy-note { display:none }
+  .map-body { flex-direction:column-reverse }
+  .map-container { min-height:45% }
+  .map-property-col { width:100%; height:50% }
 }
-</style>
-
-<style>
 </style>
